@@ -423,6 +423,8 @@ export class SpaceScene extends Phaser.Scene {
         this.base,
         snap.id,
       )
+      ship.orbitalRadius = snap.orbitalRadius
+      ship.orbitalAngle = snap.orbitalAngle
       ship.heading = snap.heading
       ship.shipState = snap.shipState
       ship.target = snap.target
@@ -569,7 +571,7 @@ export class SpaceScene extends Phaser.Scene {
 
   private buildSaveState(): SaveState {
     return {
-      schemaVersion: 28,
+      schemaVersion: 29,
       worldSeed: gameState.worldSeed,
       gameClock: this.gameClock,
       base: {
@@ -616,6 +618,8 @@ export class SpaceScene extends Phaser.Scene {
         name: s.shipName,
         x: s.x,
         y: s.y,
+        orbitalRadius: s.orbitalRadius,
+        orbitalAngle: s.orbitalAngle,
         heading: s.heading,
         shipState: s.shipState,
         target: s.target,
@@ -791,6 +795,9 @@ export class SpaceScene extends Phaser.Scene {
         (ship.shipState === 'idle' &&
           Phaser.Math.Distance.Between(ship.x, ship.y, this.base.x, this.base.y) <= PROXIMITY_BASE_RADIUS) ||
         (ship.shipState === 'unloading' && ship.dockSlotIndex === null)
+      // Flag consumed by Ship.updateSteering (runs after this): an idle ship that is
+      // station-kept holds its station offset rather than coasting on its own orbit.
+      ship.stationKept = stationKeep
       if (stationKeep) {
         let off = this.shipParkOffsets.get(ship.id)
         if (!off) {
@@ -798,7 +805,6 @@ export class SpaceScene extends Phaser.Scene {
           this.shipParkOffsets.set(ship.id, off)
         }
         ship.setPosition(this.base.x + off.dx, this.base.y + off.dy)
-        ship.setVelocity(0, 0)
       } else {
         this.shipParkOffsets.delete(ship.id)
       }
@@ -3161,7 +3167,9 @@ export class SpaceScene extends Phaser.Scene {
           if (net) ship.target = { x: net.x, y: net.y }
         }
       }
-      ship.speedMultiplier = this.computeSpeedMultiplier(ship)
+      // Fly-by looming and proximity slowdown apply only under thrust; a coasting or
+      // parked hull cruises at multiplier 1 (no looming). (Review Finding C.)
+      ship.speedMultiplier = ship.isThrusting() ? this.computeSpeedMultiplier(ship) : 1
       ship.setFlybyScale(flybyScale(ship.speedMultiplier, PROXIMITY_MIN_SPEED, SHIP_FLYBY_MAX_SCALE))
       ship.updateSteering(dt)
       ship.updateThrusters(dt)

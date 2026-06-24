@@ -55,6 +55,8 @@ export interface ShipSnapshot {
   name: string
   x: number
   y: number
+  orbitalRadius: number
+  orbitalAngle: number
   heading: number
   shipState: ShipState
   target: { x: number; y: number } | null

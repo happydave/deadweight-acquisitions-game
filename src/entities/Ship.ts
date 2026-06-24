@@ -1,7 +1,16 @@
 import Phaser from 'phaser'
 import { nanoid } from 'nanoid'
 import { selectedShip, type ShipState } from '../state/shipStore'
-import type { ResourceType } from '../world/worldConfig'
+import { ORBITAL_K, type ResourceType } from '../world/worldConfig'
+import {
+  type OrbitalElements,
+  advanceOrbit,
+  keplerianRate,
+  shortestAngleDelta,
+  toCartesian,
+  fromCartesian,
+  hasArrived,
+} from '../world/movement'
 import type { Base } from './Base'
 import type { Asteroid } from './Asteroid'
 import type { AutoMiner } from './AutoMiner'
@@ -16,8 +25,7 @@ export const SHIP_ATLAS_KEY = 'dwa_ships'
 export const SHIP_ATLAS_FRAME = 'hauler'
 const SHIP_DISPLAY_LENGTH = 36   // px along the travel axis for the atlas sprite
 const SHIP_ART_ANGLE_OFFSET = 90 // atlas art faces up; heading 0 faces east
-export const SHIP_SPEED = 180          // world units per second
-export const SHIP_TURN_RATE = 180      // degrees per second
+export const SHIP_SPEED = 180          // world units per second (orbital closing speed)
 export const ARRIVAL_RADIUS = 20       // world units — used for base arrival
 export const DRAG_ORDER_THRESHOLD = 5  // screen pixels
 export const UNLOAD_DURATION = 3       // seconds
@@ -104,7 +112,14 @@ const PLUME_WIDTH = 15           // billboard plume width (world units) — slim
 const RCS_PUFF_INTERVAL = 0.28   // seconds between maneuvering puffs
 const RCS_FLANK_OFFSET = 7       // world units to the side of the hull
 
-export class Ship extends Phaser.Physics.Arcade.Sprite {
+// Movement (px) below which the derived heading is held rather than recomputed, so a
+// parked/near-stationary hull does not spin from sub-pixel jitter.
+const SHIP_HEADING_EPSILON = 0.5
+// Per-frame commanded motion (px) beyond a pure orbital coast, below which the hull is
+// treated as coasting (engine plume off, no fuel burn) rather than actively thrusting.
+const THRUST_EPSILON = 0.5
+
+export class Ship extends Phaser.GameObjects.Sprite {
   readonly id: string
   readonly shipName: string
   cargoCapacity: number
@@ -144,6 +159,17 @@ export class Ship extends Phaser.Physics.Arcade.Sprite {
   private artAngleOffset = 0  // render offset for atlas art orientation (0 for fallback)
   private baseScale = 1       // spawn (1.0×) reference scale; fly-by looming multiplies this
   isSelected: boolean
+  // Authoritative orbital position about the planet (world origin) during free flight /
+  // coast; re-synced from (x, y) each frame so parented (scene-positioned) states stay
+  // consistent. Persisted (save schema v29).
+  orbitalRadius: number
+  orbitalAngle: number
+  // Set each frame by the scene's station-keep: true while the scene is parking this ship
+  // near the base, so idle coasting yields to station-keeping.
+  stationKept = false
+  // True on frames where the hull is actively burning (commanded motion exceeds a pure
+  // coast). Drives fuel/battery draw and the exhaust plume; a coasting transfer is false.
+  private underThrust = false
 
   constructor(
     scene: Phaser.Scene,
@@ -179,13 +205,15 @@ export class Ship extends Phaser.Physics.Arcade.Sprite {
     this.isSelected = false
 
     scene.add.existing(this)
-    scene.physics.add.existing(this)
     this.setOrigin(0.5, 0.5)
     if (this.texture.key === SHIP_ATLAS_KEY) {
       this.artAngleOffset = SHIP_ART_ANGLE_OFFSET
       this.setScale(SHIP_DISPLAY_LENGTH / this.height)
     }
     this.baseScale = this.scaleX
+    const el = fromCartesian(x, y)
+    this.orbitalRadius = el.radius
+    this.orbitalAngle = el.phase
     this.setAngle(this.heading + this.artAngleOffset)
     this.setInteractive()
   }
@@ -225,19 +253,26 @@ export class Ship extends Phaser.Physics.Arcade.Sprite {
     )
   }
 
+  /** True while the engine is actually firing (drives fly-by / slowdown). Reflects the
+   *  previous frame's burn decision when read by the scene before `updateSteering`. */
+  isThrusting(): boolean {
+    return this.underThrust
+  }
+
   updateSteering(dt: number): void {
-    const isTransit = this.inTransit()
-    if (isTransit) {
-      if (this.thrusterFuel <= 0) {
-        this.setVelocity(0, 0)
-        this.thrusterFuel = HAULER_FUEL_EMERGENCY_RESERVE
-        this.shipState = 'coasting'
-        this.pushToStore()
-        this.emit('fuel-dry')
-        return
-      }
-      this.thrusterFuel = Math.max(0, this.thrusterFuel - HAULER_FUEL_DRAIN_PER_SEC * dt)
-      this.battery = Math.min(HAULER_BATTERY_MAX, this.battery + HAULER_BATTERY_CHARGE_RATE * dt)
+    // Re-sync authoritative elements from the actual position so parented (scene-set)
+    // states leave the elements consistent for a later free-flight departure.
+    const here = fromCartesian(this.x, this.y)
+    this.orbitalRadius = here.radius
+    this.orbitalAngle = here.phase
+    this.underThrust = false // set true only by an actively-burning steer this frame
+
+    if (this.inTransit() && this.thrusterFuel <= 0) {
+      this.thrusterFuel = HAULER_FUEL_EMERGENCY_RESERVE
+      this.shipState = 'coasting'
+      this.pushToStore()
+      this.emit('fuel-dry')
+      return
     }
     switch (this.shipState) {
       case 'moving':
@@ -253,7 +288,6 @@ export class Ship extends Phaser.Physics.Arcade.Sprite {
         // SpaceScene updates this.target each frame to the asteroid's current position.
         // On arrival, SpaceScene detects the deploying-miner state and calls performDeploy.
         this.steerTowardTarget(dt, MINER_DEPLOY_PROXIMITY, () => {
-          this.setVelocity(0, 0)
           this.shipState = this.isScanJob ? 'scanning' : 'deploying-miner'
           this.pushToStore()
         })
@@ -262,18 +296,16 @@ export class Ship extends Phaser.Physics.Arcade.Sprite {
         // SpaceScene updates this.target each frame to the miner's current position.
         // On arrival, transitions to loading-miner; SpaceScene detects and calls performRecovery.
         this.steerTowardTarget(dt, MINER_DEPLOY_PROXIMITY, () => {
-          this.setVelocity(0, 0)
           this.shipState = 'loading-miner'
           this.pushToStore()
         })
         break
       case 'in-hangar':
-        this.setVelocity(0, 0)
+        // Scene positions the hull in its bay; just run the service timer.
         this.updateHangarService(dt)
         break
       case 'traveling-to-hangar':
         this.steerTowardTarget(dt, ARRIVAL_RADIUS, () => {
-          this.setVelocity(0, 0)
           this.shipState = 'entering-hangar'
           this.pushToStore()
         })
@@ -284,32 +316,60 @@ export class Ship extends Phaser.Physics.Arcade.Sprite {
         this.steerTowardTarget(dt, ARRIVAL_RADIUS, () => this.arriveIdle())
         break
       case 'entering-hangar':
-        this.setVelocity(0, 0)
-        this.rcsFuel = Math.max(0, this.rcsFuel - HAULER_RCS_DRAIN_MANEUVER * dt)
-        break
       case 'deploying-miner':
       case 'scanning':
       case 'waiting-at-asteroid':
       case 'collecting-nets':
       case 'resupplying-miner':
       case 'loading-miner':
-        this.setVelocity(0, 0)
+        // Maneuvering on RCS; the scene holds the hull in place (asteroid/miner park-orbit
+        // or hangar slot). Just drain RCS.
         this.rcsFuel = Math.max(0, this.rcsFuel - HAULER_RCS_DRAIN_MANEUVER * dt)
         break
       case 'coasting':
-        this.setVelocity(0, 0)
+        // Out of fuel and adrift — keep coasting on the orbit until the scene tasks it home.
+        this.coastOnOrbit(dt)
         break
       case 'idle':
-        this.setVelocity(0, 0)
+        // Untasked: coast on the orbit so the hull never freezes at a fixed world point
+        // (WI 620 Finding 1). Near the base the scene station-keeps instead (stationKept).
+        if (!this.stationKept) this.coastOnOrbit(dt)
         break
     }
+
+    // Fuel/battery draw only while actually burning (set by steerTowardTarget). A coasting
+    // transfer, an idle drift, or RCS-only maneuvering consumes no thruster fuel.
+    if (this.underThrust) {
+      this.thrusterFuel = Math.max(0, this.thrusterFuel - HAULER_FUEL_DRAIN_PER_SEC * dt)
+      this.battery = Math.min(HAULER_BATTERY_MAX, this.battery + HAULER_BATTERY_CHARGE_RATE * dt)
+    }
+  }
+
+  /** Advances the hull along its orbit at the Keplerian rate (coast — no thrust). */
+  private coastOnOrbit(dt: number): void {
+    this.applyElements(advanceOrbit({ radius: this.orbitalRadius, phase: this.orbitalAngle }, ORBITAL_K, dt))
+  }
+
+  /** Projects elements to position, stores them, and faces the hull along its travel. */
+  private applyElements(next: OrbitalElements): void {
+    const prevX = this.x
+    const prevY = this.y
+    const p = toCartesian(next)
+    this.setPosition(p.x, p.y)
+    this.orbitalRadius = next.radius
+    this.orbitalAngle = next.phase
+    const dx = this.x - prevX
+    const dy = this.y - prevY
+    if (Math.hypot(dx, dy) >= SHIP_HEADING_EPSILON) {
+      this.heading = Phaser.Math.RadToDeg(Math.atan2(dy, dx))
+    }
+    this.setAngle(this.heading + this.artAngleOffset)
   }
 
   enterHangar(slotPos: { x: number; y: number }, duration: number): void {
     this.setPosition(slotPos.x, slotPos.y)
     this.hangarServiceTimer = duration
     this.shipState = 'in-hangar'
-    this.setVelocity(0, 0)
     this.pushToStore()
   }
 
@@ -323,35 +383,65 @@ export class Ship extends Phaser.Physics.Arcade.Sprite {
     }
   }
 
+  /**
+   * Lead-intercept orbital navigation toward `this.target` (a live cartesian point the
+   * scene keeps tracking for moving destinations). The hull aims at where the target will
+   * have orbited to over the rough crossing time (an intercept, not a tail-chase), and
+   * closes radius and phase by the SAME fraction of their gaps each frame so it flies one
+   * smooth arc rather than burning out to the orbit and then chasing along it. Arrival is a
+   * projected-distance check at `arrivalRadius`. The per-axis caps scale as speed (radial)
+   * and speed/radius (angular), so linear closing speed stays ≈ SHIP_SPEED and always
+   * dominates the orbital rate (the intercept converges).
+   */
   private steerTowardTarget(
     dt: number,
     arrivalRadius: number,
     onArrive: () => void,
   ): void {
     if (this.target === null) {
-      this.setVelocity(0, 0)
       this.shipState = 'idle'
       this.pushToStore()
       return
     }
 
-    const dist = Phaser.Math.Distance.Between(this.x, this.y, this.target.x, this.target.y)
-    if (dist < arrivalRadius) {
-      this.setVelocity(0, 0)
+    const current: OrbitalElements = { radius: this.orbitalRadius, phase: this.orbitalAngle }
+    const targetNow = fromCartesian(this.target.x, this.target.y)
+    if (hasArrived(current, targetNow, arrivalRadius)) {
       onArrive()
       return
     }
 
-    const targetAngleDeg = Phaser.Math.RadToDeg(
-      Phaser.Math.Angle.Between(this.x, this.y, this.target.x, this.target.y)
-    )
-    const diff = Phaser.Math.Angle.ShortestBetween(this.heading, targetAngleDeg)
-    const maxTurn = SHIP_TURN_RATE * dt
-    this.heading = Phaser.Math.Angle.WrapDegrees(
-      this.heading + Phaser.Math.Clamp(diff, -maxTurn, maxTurn)
-    )
-    this.setAngle(this.heading + this.artAngleOffset)
-    this.scene.physics.velocityFromAngle(this.heading, SHIP_SPEED * this.speedMultiplier, this.body!.velocity)
+    // Lead: aim where the target will be after the rough crossing time, so a transfer to a
+    // moving asteroid meets it ahead instead of chasing its tail.
+    const here = toCartesian(current)
+    const dist = Math.hypot(this.target.x - here.x, this.target.y - here.y)
+    const eta = dist / SHIP_SPEED
+    const lead: OrbitalElements = {
+      radius: targetNow.radius,
+      phase: targetNow.phase + keplerianRate(targetNow.radius, ORBITAL_K) * eta,
+    }
+
+    // Coupled bounded slew: advance both axes by the same fraction of their gaps so the
+    // path is a single arc (the binding axis runs at its cap; the other is throttled to
+    // arrive together).
+    const speed = SHIP_SPEED * this.speedMultiplier
+    const dr = lead.radius - current.radius
+    const dphi = shortestAngleDelta(current.phase, lead.phase)
+    const maxDr = speed * dt
+    const maxDphi = (speed / Math.max(current.radius, 1)) * dt
+    const fr = Math.abs(dr) > 1e-6 ? Math.min(1, maxDr / Math.abs(dr)) : 1
+    const fphi = Math.abs(dphi) > 1e-6 ? Math.min(1, maxDphi / Math.abs(dphi)) : 1
+    const f = Math.min(fr, fphi)
+    const next: OrbitalElements = { radius: current.radius + dr * f, phase: current.phase + dphi * f }
+
+    // Engine fires only when the commanded motion departs from a pure orbital coast;
+    // riding the orbit with negligible correction is a coast (no plume, no fuel).
+    const coastNext = advanceOrbit(current, ORBITAL_K, dt)
+    const cN = toCartesian(next)
+    const cC = toCartesian(coastNext)
+    this.underThrust = Math.hypot(cN.x - cC.x, cN.y - cC.y) >= THRUST_EPSILON
+
+    this.applyElements(next)
   }
 
   private arriveIdle(): void {
@@ -364,7 +454,6 @@ export class Ship extends Phaser.Physics.Arcade.Sprite {
   beginCollecting(): void {
     this.collectSlotProgress.clear() // callers must init progress entries AFTER this call
     this.shipState = 'collecting-nets'
-    this.setVelocity(0, 0)
     this.pushToStore()
   }
 
@@ -584,8 +673,8 @@ export class Ship extends Phaser.Physics.Arcade.Sprite {
 
     const rad = Phaser.Math.DegToRad(this.heading)
 
-    // Continuous exhaust plume behind the hull while thrusting.
-    if (this.inTransit()) {
+    // Continuous exhaust plume behind the hull while actively burning (not while coasting).
+    if (this.underThrust) {
       const rearX = this.x - Math.cos(rad) * EXHAUST_OFFSET
       const rearY = this.y - Math.sin(rad) * EXHAUST_OFFSET
       if (this.exhaustPlume !== null) {

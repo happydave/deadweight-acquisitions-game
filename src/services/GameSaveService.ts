@@ -378,6 +378,19 @@ function migrate(raw: SaveState): SaveState | null {
       } as unknown as SaveState
       // falls through
     case 28:
+      // v28 → v29: ships become orbital-authoritative — derive orbitalRadius/orbitalAngle
+      // from each ship's saved (x, y), mirroring the v3→v4 asteroid migration.
+      raw = {
+        ...raw,
+        schemaVersion: 29,
+        ships: (raw.ships as unknown as Array<{ x: number; y: number; orbitalRadius?: number; orbitalAngle?: number }>).map(s => ({
+          ...s,
+          orbitalRadius: s.orbitalRadius ?? Math.hypot(s.x, s.y),
+          orbitalAngle: s.orbitalAngle ?? Math.atan2(s.y, s.x),
+        })),
+      } as unknown as SaveState
+      // falls through
+    case 29:
       return raw
     default:
       console.warn(`GameSaveService: unrecognized schema version ${raw.schemaVersion}, discarding save`)

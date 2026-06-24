@@ -82,11 +82,24 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
   - **Composition (Phase 5):** carries a `composition` (`world/composition.ts`, pure/tested: dominant resource 0.6–0.85 + weight-distributed traces, normalized) and a `scanned` flag. `resourceType` is retained as the **dominant** (= max-fraction), so texture/mining/net behaviour is unchanged; composition is latent until the ore pipeline (WI 541) consumes it and the scanner (WI 542) reveals it. Company asteroids skew high-value via `COMPANY_RESOURCE_WEIGHTS`.
   - **Scanner (Phase 5, WI 542):** the mining designation queue is reused via `kind: 'mine' | 'scan'`. A reusable scanner probe is a `{kind:'scanner'}` small-slot payload bought into station storage (`base.scannerCount`) — small so it does not compete with miners for medium slots. `dispatchScans` (pure selection `dispatchLogic.selectScanHauler`, claim-reconcile for diverted haulers) sends a scanner-hauler (`Ship.isScanJob`) to a scan-designated asteroid; arrival branches to the `'scanning'` ship state; after `SCAN_DURATION_MS` the scene reveals + persists the asteroid's composition. Info-only — never gates mining; probe stays on the hauler (no detach/recovery).
 
-- **Ship** `/src/entities/Ship.ts` — `Phaser.Physics.Arcade.Sprite`
+- **Ship** `/src/entities/Ship.ts` — `Phaser.GameObjects.Sprite` (orbital navigator; no
+  physics body — WI 625)
+  - **Motion (orbital, on-rails):** authoritative `orbitalRadius`/`orbitalAngle`
+    (persisted, save v29; re-synced from `(x,y)` each frame so scene-parented states stay
+    consistent). `updateSteering` dispatches per state: transit → `steerTowardTarget`
+    (lead-intercept toward where the moving target will be, with radius/phase advanced by
+    the same fraction of their gaps — one smooth arc; the shared `world/movement` helpers
+    do the math); `coasting`/unkept-`idle` → `coastOnOrbit` (Keplerian drift, so an idle
+    hull never freezes at a fixed point — WI 620 Finding 1); maneuver states → RCS drain
+    only (the scene positions the hull). Heading is derived from per-frame travel. An
+    `underThrust` gate (commanded motion beyond a pure coast) drives fuel/battery draw, the
+    exhaust plume, and the fly-by/slowdown (`isThrusting()`); a coast burns nothing and
+    shows no plume. The scene's station-keep sets `stationKept` so near-base idlers park
+    instead of coasting.
   - Inputs: per-frame `update(dt)` call from SpaceScene, state mutations from SpaceScene methods
   - Outputs: `selectedShip` store via `pushToStore()`; emits `'begin-unloading'`, `'unload-complete'` events
   - State machine: `idle` → `traveling-to-asteroid` → `deploying-miner` → `waiting-at-asteroid` → `collecting-nets` → `traveling-to-base` → `unloading` → `idle`; also `responding-to-beacon` → `loading-miner`; `resupplying-miner`
-  - Key fields: `attachmentPoints: AttachmentPoint[]` (1 small net-store + 1 small empty + 2 medium empty by default), `collectSlotProgress`, fuel/power tanks (`thrusterFuel`, `rcsFuel`, `battery`, `chargeToggle`), dock/hangar slot indices, and unload state (`unloadTimer` cargo bay; `attachUnloadTimer` + `attachUnloadActive` for the per-item timed attachment-unload phase). `drawSlotIndicators()` renders per-slot markers (empty / reserved / miner / net / net-store) below the hull each frame. `updateThrusters(dt)` drives two procedural particle emitters (texture `fx-particle`): a continuous exhaust plume off the hull rear while `inTransit()`, and intermittent RCS flank puffs while `inManeuver()` — both keyed to the states that consume `thrusterFuel`/`rcsFuel`.
+  - Key fields: `attachmentPoints: AttachmentPoint[]` (1 small net-store + 1 small empty + 2 medium empty by default), `collectSlotProgress`, fuel/power tanks (`thrusterFuel`, `rcsFuel`, `battery`, `chargeToggle`), dock/hangar slot indices, and unload state (`unloadTimer` cargo bay; `attachUnloadTimer` + `attachUnloadActive` for the per-item timed attachment-unload phase). `drawSlotIndicators()` renders per-slot markers (empty / reserved / miner / net / net-store) below the hull each frame. `updateThrusters(dt)` drives two procedural particle emitters (texture `fx-particle`): a continuous exhaust plume off the hull rear while `underThrust` (actively burning, not merely in a transit state), and intermittent RCS flank puffs while `inManeuver()` — keyed to the actual `thrusterFuel`/`rcsFuel` draw.
   - Constants: `SHIP_SPEED=180`, `UNLOAD_DURATION=3s`, `ATTACHMENT_UNLOAD_DURATION=1.5s` (per item), `HAULER_ATTACH_MANEUVER_MS=1500`, fuel/RCS/battery rates, `CARGO_CAPACITY_TIERS=[200,350,550,800]`
 
 - **AutoMiner** `/src/entities/AutoMiner.ts` — `Phaser.GameObjects.Image`
@@ -245,7 +258,9 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     `shortestAngleDelta`, `navigateToward` (bounded-slew, overrides the coast) and
     `hasArrived`. Pure/Phaser-free. **Consumed (WI 624) by `Asteroid.updateOrbit`,
     `Base.advanceOrbit`, and the free-orbit miner/net loops in `SpaceScene` — the single
-    `keplerianRate` is now the only rate definition.** WI 625 makes the hauler orbital.
+    `keplerianRate` is now the only rate definition.** The hauler is also an orbital
+    navigator (WI 625), using `keplerianRate`/`shortestAngleDelta`/`toCartesian`/
+    `fromCartesian`/`advanceOrbit`/`hasArrived` for its lead-intercept steering and coast.
 
 - **Hud** `/src/ui/Hud.svelte`
   - Reads: `baseState`, `fleetSummary`, `autoMinerSummary`, `activeBeacons`, `attachNotifications`
