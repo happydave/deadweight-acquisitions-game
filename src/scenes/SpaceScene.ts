@@ -99,6 +99,7 @@ import { pushBounded } from '../world/history'
 import { priceHistory, type PriceSample } from '../state/metricsStore'
 import { checkEconomy } from '../world/economyInvariants'
 import { checkIndustry } from '../world/industryInvariants'
+import { checkMotion, type MotionEntity } from '../world/motionInvariants'
 import { logInvariant } from '../state/invariantStore'
 import { separate, PROCESSING_RATE } from '../world/processing'
 import { oreSilo } from '../state/oreSiloStore'
@@ -132,6 +133,10 @@ const PROXIMITY_ASTEROID_RADIUS = 120  // base radius; scaled per-asteroid by si
 const PROXIMITY_MIN_SPEED = 0.25
 // Fly-by "looming": a hauler scales up to this multiple of its spawn size at full slowdown.
 const SHIP_FLYBY_MAX_SCALE = 1.5
+// No-frozen-entity dev check (WI 627): sample visible entity positions no more often than
+// this (game seconds); flag any that moved less than the epsilon since their prior sample.
+const MOTION_SAMPLE_INTERVAL = 1.0
+const MOTION_EPSILON = 1 // px; far below the slowest entity's per-interval orbital travel
 // Auto-follow camera smoothing (0..1): gentle glide to the followed entity, not an instant snap.
 const FOLLOW_LERP = 0.12
 
@@ -838,6 +843,10 @@ export class SpaceScene extends Phaser.Scene {
   private lastStationUsageKey = ''
   private debugMode = true // F9 toggles dev invariant checks + entity overlay
   private debugLabels: Map<string, Phaser.GameObjects.Text> = new Map() // per-entity debug text
+  // No-frozen-entity sweep (WI 627): last sampled positions of visible entities + the
+  // clock at which they were taken, so the check runs on a fixed minimum interval.
+  private motionSamples: Map<string, { x: number; y: number }> = new Map()
+  private lastMotionSampleClock = -Infinity
 
   // Docks are effectively infinite: a returning hauler always docks — at a free
   // owned dock (no fee) if available, otherwise a public dock (fee, unlimited,
@@ -1371,6 +1380,23 @@ export class SpaceScene extends Phaser.Scene {
       scanDesignationAsteroidIds: this.designations.filter(d => d.kind === 'scan').map(d => d.asteroidId),
     })
     for (const msg of industry) warn(msg)
+
+    // No-frozen-entity (WI 627): every visible entity orbits, so an unchanged position
+    // over a sample interval is a freeze (closes WI 620 Findings 1 & 2 as a standing
+    // guard). Sampled on a fixed interval so the two checkInvariants call sites cannot
+    // false-positive on a barely-moved entity.
+    if (this.gameClock - this.lastMotionSampleClock >= MOTION_SAMPLE_INTERVAL) {
+      const moving: MotionEntity[] = []
+      for (const s of this.ships) if (s.visible) moving.push({ id: s.id, kind: 'ship', x: s.x, y: s.y })
+      for (const m of this.autoMiners) if (m.visible) moving.push({ id: m.id, kind: 'miner', x: m.x, y: m.y })
+      for (const n of this.cargoNets) {
+        if (n.visible && n.state === 'full-tethered') moving.push({ id: n.id, kind: 'net', x: n.x, y: n.y })
+      }
+      for (const msg of checkMotion(moving, this.motionSamples, MOTION_EPSILON)) warn(msg)
+      this.motionSamples.clear()
+      for (const e of moving) this.motionSamples.set(e.id, { x: e.x, y: e.y })
+      this.lastMotionSampleClock = this.gameClock
+    }
 
     // 7: owned-dock occupancy consistent with ships.
     for (let i = 0; i < this.slotOccupants.length; i++) {

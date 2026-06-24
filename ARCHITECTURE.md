@@ -258,9 +258,11 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     `shortestAngleDelta`, `navigateToward` (bounded-slew, overrides the coast) and
     `hasArrived`. Pure/Phaser-free. **Consumed (WI 624) by `Asteroid.updateOrbit`,
     `Base.advanceOrbit`, and the free-orbit miner/net loops in `SpaceScene` — the single
-    `keplerianRate` is now the only rate definition.** The hauler is also an orbital
-    navigator (WI 625), using `keplerianRate`/`shortestAngleDelta`/`toCartesian`/
-    `fromCartesian`/`advanceOrbit`/`hasArrived` for its lead-intercept steering and coast.
+    `keplerianRate` is now the only rate definition.** The hauler is an orbital navigator
+    (WI 625) via **`leadInterceptStep`** (WI 627) — a pure lead-intercept + coupled-slew
+    step returning the next elements and a thrust/coast flag, unit-tested against a moving
+    target (the convergence the WI 625 checkpoint caught). `navigateToward` remains as a
+    general bounded-slew primitive.
 
 - **Hud** `/src/ui/Hud.svelte`
   - Reads: `baseState`, `fleetSummary`, `autoMinerSummary`, `activeBeacons`, `attachNotifications`
@@ -447,7 +449,11 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
   the base. The sweep also includes **industry invariants** (`world/industryInvariants.ts`,
   pure/tested: non-negative ore, normalized ore/asteroid compositions, scan-queue
   references valid), and the overlay readout adds ore level / probes / scanned
-  count. All Phase 4–5 economy/industry logic lives in pure, unit-tested `world/`
+  count. The sweep also includes the **no-frozen-entity** check (WI 627,
+  `world/motionInvariants.ts`, pure/tested): because the planet is at the world origin
+  and every visible entity orbits, a visible ship/miner/full-tethered-net whose position
+  is unchanged across a fixed sample interval is frozen — the standing guard for WI 620
+  Findings 1 & 2. All Phase 4–6 economy/industry/motion logic lives in pure, unit-tested `world/`
   modules (`market`, `infrastructure`, `marketEvents`, `history`, `economyInvariants`,
   `composition`, `processing`, `industryInvariants`). Invariant warnings are also
   recorded (deduped) in the `invariantLog` store, with HUD **Copy / Clear** buttons

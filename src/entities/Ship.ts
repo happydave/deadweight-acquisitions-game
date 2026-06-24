@@ -5,8 +5,7 @@ import { ORBITAL_K, type ResourceType } from '../world/worldConfig'
 import {
   type OrbitalElements,
   advanceOrbit,
-  keplerianRate,
-  shortestAngleDelta,
+  leadInterceptStep,
   toCartesian,
   fromCartesian,
   hasArrived,
@@ -416,36 +415,19 @@ export class Ship extends Phaser.GameObjects.Sprite {
       return
     }
 
-    // Lead: aim where the target will be after the rough crossing time, so a transfer to a
-    // moving asteroid meets it ahead instead of chasing its tail.
-    const here = toCartesian(current)
-    const dist = Math.hypot(this.target.x - here.x, this.target.y - here.y)
-    const eta = dist / SHIP_SPEED
-    const lead: OrbitalElements = {
-      radius: targetNow.radius,
-      phase: targetNow.phase + keplerianRate(targetNow.radius, ORBITAL_K) * eta,
-    }
-
-    // Coupled bounded slew: advance both axes by the same fraction of their gaps so the
-    // path is a single arc (the binding axis runs at its cap; the other is throttled to
-    // arrive together).
-    const speed = SHIP_SPEED * this.speedMultiplier
-    const dr = lead.radius - current.radius
-    const dphi = shortestAngleDelta(current.phase, lead.phase)
-    const maxDr = speed * dt
-    const maxDphi = (speed / Math.max(current.radius, 1)) * dt
-    const fr = Math.abs(dr) > 1e-6 ? Math.min(1, maxDr / Math.abs(dr)) : 1
-    const fphi = Math.abs(dphi) > 1e-6 ? Math.min(1, maxDphi / Math.abs(dphi)) : 1
-    const f = Math.min(fr, fphi)
-    const next: OrbitalElements = { radius: current.radius + dr * f, phase: current.phase + dphi * f }
-
-    // Engine fires only when the commanded motion departs from a pure orbital coast;
-    // riding the orbit with negligible correction is a coast (no plume, no fuel).
-    const coastNext = advanceOrbit(current, ORBITAL_K, dt)
-    const cN = toCartesian(next)
-    const cC = toCartesian(coastNext)
-    this.underThrust = Math.hypot(cN.x - cC.x, cN.y - cC.y) >= THRUST_EPSILON
-
+    // Lead-intercept toward the (moving) target with coupled radial/angular slew — a
+    // single arc to where the target will be, not a tail-chase. `cruiseSpeed` (SHIP_SPEED)
+    // sizes the lead; `maneuverSpeed` (slowed near bodies) sizes the per-frame step.
+    const { next, thrusting } = leadInterceptStep(
+      current,
+      targetNow,
+      SHIP_SPEED,
+      SHIP_SPEED * this.speedMultiplier,
+      ORBITAL_K,
+      THRUST_EPSILON,
+      dt,
+    )
+    this.underThrust = thrusting
     this.applyElements(next)
   }
 

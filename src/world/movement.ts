@@ -123,3 +123,54 @@ export function hasArrived(current: OrbitalElements, target: OrbitalElements, to
   const b = toCartesian(target)
   return Math.hypot(a.x - b.x, a.y - b.y) <= tolerance
 }
+
+export interface InterceptStep {
+  /** Next orbital elements after this frame's step. */
+  next: OrbitalElements
+  /** True when the commanded step departs from a pure coast (engine firing). */
+  thrusting: boolean
+}
+
+/**
+ * One lead-intercept navigation step toward a (possibly moving) `target`. Aims at where
+ * the target will have orbited to over the rough crossing time (`distance / cruiseSpeed`),
+ * then advances radius and phase toward that lead by the SAME fraction of their gaps so
+ * the path is a single smooth arc (an intercept, not a tail-chase). The per-frame caps are
+ * `maneuverSpeed` (radial) and `maneuverSpeed / radius` (angular), so linear closing speed
+ * stays ≈ `maneuverSpeed` and dominates the orbital rate (intercept converges). `thrusting`
+ * is true when the commanded step departs from a pure Keplerian coast by ≥ `thrustEpsilon`
+ * (so a hull riding its orbit reads as coasting). Pure; the caller checks arrival.
+ */
+export function leadInterceptStep(
+  current: OrbitalElements,
+  target: OrbitalElements,
+  cruiseSpeed: number,
+  maneuverSpeed: number,
+  k: number,
+  thrustEpsilon: number,
+  dt: number,
+): InterceptStep {
+  const here = toCartesian(current)
+  const tgt = toCartesian(target)
+  const dist = Math.hypot(tgt.x - here.x, tgt.y - here.y)
+  const eta = cruiseSpeed > 0 ? dist / cruiseSpeed : 0
+  const lead: OrbitalElements = {
+    radius: target.radius,
+    phase: target.phase + keplerianRate(target.radius, k) * eta,
+  }
+
+  const dr = lead.radius - current.radius
+  const dphi = shortestAngleDelta(current.phase, lead.phase)
+  const maxDr = maneuverSpeed * dt
+  const maxDphi = (maneuverSpeed / Math.max(current.radius, 1)) * dt
+  const fr = Math.abs(dr) > 1e-6 ? Math.min(1, maxDr / Math.abs(dr)) : 1
+  const fphi = Math.abs(dphi) > 1e-6 ? Math.min(1, maxDphi / Math.abs(dphi)) : 1
+  const f = Math.min(fr, fphi)
+  const next: OrbitalElements = { radius: current.radius + dr * f, phase: current.phase + dphi * f }
+
+  const coast = toCartesian(advanceOrbit(current, k, dt))
+  const stepped = toCartesian(next)
+  const thrusting = Math.hypot(stepped.x - coast.x, stepped.y - coast.y) >= thrustEpsilon
+
+  return { next, thrusting }
+}

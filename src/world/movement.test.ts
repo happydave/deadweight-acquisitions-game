@@ -9,6 +9,7 @@ import {
   shortestAngleDelta,
   navigateToward,
   hasArrived,
+  leadInterceptStep,
   type OrbitalElements,
 } from './movement'
 import { ORBITAL_K } from './worldConfig'
@@ -176,5 +177,59 @@ describe('hasArrived', () => {
     const far: OrbitalElements = { radius: 560, phase: 1 }
     expect(hasArrived(a, near, 5)).toBe(true)
     expect(hasArrived(a, far, 5)).toBe(false)
+  })
+})
+
+describe('leadInterceptStep', () => {
+  const SPEED = 180 // SHIP_SPEED
+  const EPS = 0.5   // THRUST_EPSILON
+  const DT = 0.1
+
+  it('converges on a MOVING target without lapping (the WI 625 gap)', () => {
+    // A tail-chase would take an orbital period (thousands of steps); a real intercept
+    // arrives in tens. Advance the target along its orbit each step and assert arrival
+    // well inside one period.
+    let ship: OrbitalElements = { radius: 650, phase: 0 }
+    let target: OrbitalElements = { radius: 1200, phase: 1.0 }
+    const targetRate = keplerianRate(target.radius, ORBITAL_K)
+    let arrivedAt = -1
+    for (let i = 0; i < 400; i++) {
+      target = { radius: target.radius, phase: target.phase + targetRate * DT }
+      const sp = toCartesian(ship)
+      const tp = toCartesian(target)
+      if (Math.hypot(sp.x - tp.x, sp.y - tp.y) <= 20) { arrivedAt = i; break }
+      ship = leadInterceptStep(ship, target, SPEED, SPEED, ORBITAL_K, EPS, DT).next
+    }
+    expect(arrivedAt).toBeGreaterThanOrEqual(0)
+    expect(arrivedAt).toBeLessThan(200) // « one orbital period → no lapping
+  })
+
+  it('thrusts while closing a real gap', () => {
+    const r = leadInterceptStep({ radius: 650, phase: 0 }, { radius: 1200, phase: 1 }, SPEED, SPEED, ORBITAL_K, EPS, DT)
+    expect(r.thrusting).toBe(true)
+  })
+
+  it('coasts (no thrust) once co-orbiting a matched target', () => {
+    // Ship co-located with a target on the same orbit; the target advances at the orbital
+    // rate. Keeping pace requires only a coast, so the step matches the coast → no thrust.
+    let ship: OrbitalElements = { radius: 1000, phase: 0 }
+    let target: OrbitalElements = { radius: 1000, phase: 0 }
+    const rate = keplerianRate(1000, ORBITAL_K)
+    let thrusting = true
+    for (let i = 0; i < 20; i++) {
+      target = { radius: 1000, phase: target.phase + rate * DT }
+      const r = leadInterceptStep(ship, target, SPEED, SPEED, ORBITAL_K, EPS, DT)
+      ship = r.next
+      thrusting = r.thrusting
+    }
+    expect(thrusting).toBe(false)
+  })
+
+  it('maneuver angular cap exceeds the orbital rate across the playfield (no stall)', () => {
+    // Convergence constraint (review Finding B): maxAngular = SPEED/r must beat ORBITAL_K/r^1.5.
+    for (const radius of [200, 650, 1200, 2800]) {
+      const maneuverAngular = SPEED / radius
+      expect(maneuverAngular).toBeGreaterThan(keplerianRate(radius, ORBITAL_K))
+    }
   })
 })
