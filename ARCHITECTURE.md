@@ -238,6 +238,13 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     by `SIZE_CONFIGS[size].scale` (small 60 / medium 120 / large 192; planet 600).
   - Consumed by `SpaceScene.computeSpeedMultiplier` (size-scaled asteroid radius) and
     the per-frame ship loop (`Ship.setFlybyScale` multiplies the spawn scale).
+  - **Orbital substrate (WI 623, foundation for the Phase 6 orbital motion model):**
+    the single source of truth for orbital position. `OrbitalElements` (`radius`,
+    `phase`); `keplerianRate(radius, k)` = `k / max(radius,1)^1.5`; `advanceOrbit`,
+    `toCartesian`/`fromCartesian` (inverse projection, no presentation offset),
+    `shortestAngleDelta`, `navigateToward` (bounded-slew, overrides the coast) and
+    `hasArrived`. Pure/Phaser-free. Not yet consumed by entities — WI 624 migrates the
+    asteroid/base/free-orbit duplications onto it; WI 625 makes the hauler orbital.
 
 - **Hud** `/src/ui/Hud.svelte`
   - Reads: `baseState`, `fleetSummary`, `autoMinerSummary`, `activeBeacons`, `attachNotifications`
