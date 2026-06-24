@@ -74,6 +74,9 @@ export const PARTICLE_TEXTURE_KEY = 'fx-particle'
 // Generated flame sprite (asset-harness vfx) for the thruster plume; additive on black, so it
 // drops onto the ADD-blend emitter directly. Falls back to the procedural dot if absent.
 export const FLAME_TEXTURE_KEY = 'fx-flame'
+// Generated thruster loop SFX (asset-harness audio track: Stable Audio 3 -> ffmpeg seamless loop).
+// Played (looping) while in transit; absent-asset safe. See asset-harness/audio.
+export const THRUSTER_SOUND_KEY = 'sfx-thruster'
 
 /** Soft round dot used (tinted) for both thruster exhaust and RCS puffs. */
 export function generateParticleTexture(scene: Phaser.Scene): void {
@@ -135,6 +138,7 @@ export class Ship extends Phaser.Physics.Arcade.Sprite {
   private slotGfx: Phaser.GameObjects.Graphics | null = null
   private exhaustEmitter: Phaser.GameObjects.Particles.ParticleEmitter | null = null
   private exhaustPlume: Phaser.GameObjects.Image | null = null
+  private thrusterSound: Phaser.Sound.BaseSound | null = null
   private rcsEmitter: Phaser.GameObjects.Particles.ParticleEmitter | null = null
   private rcsPuffCooldown = 0
   private artAngleOffset = 0  // render offset for atlas art orientation (0 for fallback)
@@ -510,6 +514,10 @@ export class Ship extends Phaser.Physics.Arcade.Sprite {
       this.exhaustPlume.destroy()
       this.exhaustPlume = null
     }
+    if (this.thrusterSound !== null) {
+      this.thrusterSound.destroy()
+      this.thrusterSound = null
+    }
     if (this.exhaustEmitter !== null) {
       this.exhaustEmitter.destroy()
       this.exhaustEmitter = null
@@ -558,6 +566,10 @@ export class Ship extends Phaser.Physics.Arcade.Sprite {
       emitting: false,
     })
     this.rcsEmitter.setDepth(this.depth - 1)
+    // Looping thruster bed, started/stopped by transit state. Asset-absent safe.
+    if (this.thrusterSound === null && this.scene.cache.audio.exists(THRUSTER_SOUND_KEY)) {
+      this.thrusterSound = this.scene.sound.add(THRUSTER_SOUND_KEY, { loop: true, volume: 0.35 })
+    }
   }
 
   /**
@@ -591,9 +603,11 @@ export class Ship extends Phaser.Physics.Arcade.Sprite {
         this.exhaustEmitter.setEmitterAngle({ min: back - EXHAUST_SPREAD, max: back + EXHAUST_SPREAD })
         this.exhaustEmitter.emitting = true
       }
+      if (this.thrusterSound !== null && !this.thrusterSound.isPlaying) this.thrusterSound.play()
     } else {
       if (this.exhaustPlume !== null) this.exhaustPlume.setVisible(false)
       if (this.exhaustEmitter !== null) this.exhaustEmitter.emitting = false
+      if (this.thrusterSound !== null && this.thrusterSound.isPlaying) this.thrusterSound.stop()
     }
 
     // Intermittent RCS puffs from a flank while maneuvering on RCS.
