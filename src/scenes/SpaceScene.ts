@@ -85,7 +85,7 @@ import {
 } from '../state/autoMinerStore'
 import { GameSaveService } from '../services/GameSaveService'
 import { getPrice } from '../world/pricingSeam'
-import { flybyScale, asteroidProximityRadius, keplerianRate, toCartesian } from '../world/movement'
+import { flybyScale, asteroidProximityRadius, keplerianRate, toCartesian, fromCartesian } from '../world/movement'
 import { effectivePrice } from '../world/infrastructure'
 import { infrastructure } from '../state/infrastructureStore'
 import type { LeverKey } from '../entities/Base'
@@ -2987,6 +2987,15 @@ export class SpaceScene extends Phaser.Scene {
         const asteroid = this.asteroidMap.get(miner.asteroidId)
         if (asteroid) {
           miner.setPosition(asteroid.x, asteroid.y - 20)
+        } else if (miner.freeOrbitalRadius === null) {
+          // Asteroid gone without a free-orbit assigned (e.g. the load-time
+          // drifting→standby-beaconing rescue): adopt a free-orbit from the current
+          // position so the miner coasts rather than freezing (WI 620 Finding 2). Derive
+          // from y+20 to cancel the -20 draw offset so the sprite does not pop. The
+          // free-orbit pass below advances and repositions it this same frame.
+          const el = fromCartesian(miner.x, miner.y + 20)
+          miner.freeOrbitalRadius = el.radius
+          miner.freeOrbitalAngle = el.phase
         }
       }
     }
@@ -3049,6 +3058,7 @@ export class SpaceScene extends Phaser.Scene {
     }
 
     // Update tethered net positions to orbit their miner
+    const tetheredPositioned = new Set<string>()
     for (const miner of this.autoMiners) {
       const count = miner.tetheredNetIds.length
       for (let i = 0; i < count; i++) {
@@ -3056,7 +3066,25 @@ export class SpaceScene extends Phaser.Scene {
         if (net && net.state === 'full-tethered') {
           const angle = (i / Math.max(1, count)) * Math.PI * 2
           net.setPosition(miner.x + Math.cos(angle) * 18, miner.y + Math.sin(angle) * 18)
+          tetheredPositioned.add(net.id)
         }
+      }
+    }
+
+    // Defensive: a visible full-tethered net with no positioning miner and no free-orbit
+    // would otherwise freeze. Adopt a free-orbit from its current position so it coasts
+    // (it is repositioned by the free-orbit pass next frame). Closes the net side of the
+    // WI 620 Finding 2 guarantee.
+    for (const net of this.cargoNets) {
+      if (
+        net.visible &&
+        net.state === 'full-tethered' &&
+        net.freeOrbitalRadius === null &&
+        !tetheredPositioned.has(net.id)
+      ) {
+        const el = fromCartesian(net.x, net.y)
+        net.freeOrbitalRadius = el.radius
+        net.freeOrbitalAngle = el.phase
       }
     }
 

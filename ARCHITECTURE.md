@@ -107,13 +107,13 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
   - Outputs: `selectedAutoMiner` store; emits `'net-ejected'` (CargoNet instance), `'beacon-emitted'` ({id, x, y})
   - State machine: `in-transit` → `deploying` → `attaching` → `mining` → `ejecting-net` → `mining` | `net-starved`; also `standby-beaconing` (asteroid depleted, or battery ≤10% — a mining miner starts beaconing at ≤20% while still working, then stops mining at ≤10%), `drifting` (attach retry), `stuck` (retries exhausted with no free slot to recover into; with a free slot the miner is recovered to `in-transit` instead and its asteroid enters an attach cooldown — see `ATTACH_COOLDOWN_MS`), `dark` (battery exhausted — beacon silent, recoverable by manual dispatch). `beaconReason` (`depleted` | `low-battery` | `stuck`) records why the miner is advertising.
   - Constants: `MINER_RATE=5` units/s, `NET_CAPACITY=50` units, `MINER_INITIAL_NETS=3`, `ATTACH_FAILURE_PROB=0.25`, `ATTACH_MAX_RETRIES=3`, `BEACON_INTERVAL_MS=3000`
-  - Free-orbit fields: `freeOrbitalRadius`, `freeOrbitalAngle` — used when asteroid depletes and miner drifts unattached
+  - Free-orbit fields: `freeOrbitalRadius`, `freeOrbitalAngle` — used when asteroid depletes and miner drifts unattached. **Motion-source guarantee (WI 626):** a deployed-state miner whose asteroid is gone with no free-orbit set adopts one from its current position in the scene's positioning pass, so a miner can never freeze (closes WI 620 Finding 2).
 
 - **CargoNet** `/src/entities/CargoNet.ts` — `Phaser.GameObjects.Image`
   - Inputs: created by `AutoMiner.ejectNet()` or restored from save
   - **Phase 5:** carries **ore** — a `composition` (the source asteroid's, from the miner's `activeComposition`) + `quantity`; `resourceType` is the dominant, kept for display/colour. On unload, ore is deposited into the Base **raw-ore silo** (`acceptOre`), not separated resources into the resource silo.
   - States: `full-tethered` (at a miner, or orphaned in free-orbit — both visible), `in-transit` (carried on a hauler slot), `unloading` (at base)
-  - Free-orbit fields (`freeOrbitalRadius`/`freeOrbitalAngle`) + `designatedForCollection`: when a miner is recovered without all its nets, the leftover nets are orphaned to free-orbit and stay recoverable via the player "designate for collection" action (never destroyed)
+  - Free-orbit fields (`freeOrbitalRadius`/`freeOrbitalAngle`) + `designatedForCollection`: when a miner is recovered without all its nets, the leftover nets are orphaned to free-orbit and stay recoverable via the player "designate for collection" action (never destroyed). **Motion-source guarantee (WI 626):** a visible full-tethered net with no positioning miner and no free-orbit likewise adopts one, so a net can never freeze.
   - Constants: `NET_LEAKAGE_FRACTION=0.05` (quantity loss on collection), `NET_COLLECT_DURATION_MS=1500`
 
 - **Base** `/src/entities/Base.ts` — `Phaser.GameObjects.Container`
