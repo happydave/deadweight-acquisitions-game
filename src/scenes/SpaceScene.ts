@@ -85,7 +85,7 @@ import {
 } from '../state/autoMinerStore'
 import { GameSaveService } from '../services/GameSaveService'
 import { getPrice } from '../world/pricingSeam'
-import { flybyScale, asteroidProximityRadius } from '../world/movement'
+import { flybyScale, asteroidProximityRadius, keplerianRate, toCartesian } from '../world/movement'
 import { effectivePrice } from '../world/infrastructure'
 import { infrastructure } from '../state/infrastructureStore'
 import type { LeverKey } from '../entities/Base'
@@ -3027,22 +3027,18 @@ export class SpaceScene extends Phaser.Scene {
     // Update free-orbiting miner positions (asteroid depleted, miner detached)
     for (const miner of this.autoMiners) {
       if (miner.freeOrbitalRadius !== null && miner.freeOrbitalAngle !== null) {
-        miner.freeOrbitalAngle += (ORBITAL_K / Math.max(miner.freeOrbitalRadius, 1) ** 1.5) * dt
-        miner.setPosition(
-          Math.cos(miner.freeOrbitalAngle) * miner.freeOrbitalRadius,
-          Math.sin(miner.freeOrbitalAngle) * miner.freeOrbitalRadius - 20,
-        )
+        miner.freeOrbitalAngle += keplerianRate(miner.freeOrbitalRadius, ORBITAL_K) * dt
+        const p = toCartesian({ radius: miner.freeOrbitalRadius, phase: miner.freeOrbitalAngle })
+        miner.setPosition(p.x, p.y - 20)
       }
     }
 
     // Update orphaned (free-orbiting) net positions
     for (const net of this.cargoNets) {
       if (net.freeOrbitalRadius !== null && net.freeOrbitalAngle !== null) {
-        net.freeOrbitalAngle += (ORBITAL_K / Math.max(net.freeOrbitalRadius, 1) ** 1.5) * dt
-        net.setPosition(
-          Math.cos(net.freeOrbitalAngle) * net.freeOrbitalRadius,
-          Math.sin(net.freeOrbitalAngle) * net.freeOrbitalRadius,
-        )
+        net.freeOrbitalAngle += keplerianRate(net.freeOrbitalRadius, ORBITAL_K) * dt
+        const p = toCartesian({ radius: net.freeOrbitalRadius, phase: net.freeOrbitalAngle })
+        net.setPosition(p.x, p.y)
       }
     }
 

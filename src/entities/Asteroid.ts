@@ -1,5 +1,6 @@
 import Phaser from 'phaser'
 import { SIZE_CONFIGS, ASTEROID_TEXTURE_SIZE, ORBITAL_K, type ResourceType, type SizeCategory } from '../world/worldConfig'
+import { keplerianRate, toCartesian } from '../world/movement'
 import type { Composition } from '../world/composition'
 import type { AsteroidData } from '../world/worldGenerator'
 import { selectedAsteroid } from '../state/shipStore'
@@ -94,9 +95,10 @@ export class Asteroid extends Phaser.GameObjects.Image {
   }
 
   updateOrbit(dt: number): void {
-    this.orbitalAngle += (ORBITAL_K / Math.max(this.orbitalRadius, 1) ** 1.5) * dt
-    this.x = Math.cos(this.orbitalAngle) * this.orbitalRadius
-    this.y = Math.sin(this.orbitalAngle) * this.orbitalRadius
+    this.orbitalAngle += keplerianRate(this.orbitalRadius, ORBITAL_K) * dt
+    const p = toCartesian({ radius: this.orbitalRadius, phase: this.orbitalAngle })
+    this.x = p.x
+    this.y = p.y
     if (this.companyRing) {
       this.companyRing.clear()
       this.companyRing.lineStyle(COMPANY_RING_WIDTH, COMPANY_RING_COLOR, COMPANY_RING_ALPHA)

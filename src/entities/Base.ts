@@ -2,6 +2,7 @@ import Phaser from 'phaser'
 import { baseState } from '../state/baseStore'
 import { resourceMarket } from '../state/marketStore'
 import { RESOURCE_SELL_PRICES, type ResourceType } from '../world/worldConfig'
+import { keplerianRate, toCartesian } from '../world/movement'
 import { type ResourceMarket, makeMarket, currentPrice, sell, recover } from '../world/market'
 import { investCapacity } from '../world/infrastructure'
 import { type Composition } from '../world/composition'
@@ -174,11 +175,9 @@ export class Base extends Phaser.GameObjects.Container {
 
   /** Advances the base along its orbit and repositions it (planet at world center). */
   advanceOrbit(dt: number): void {
-    this.orbitalAngle += (BASE_ORBIT_K / this.orbitalRadius ** 1.5) * dt
-    this.setPosition(
-      Math.cos(this.orbitalAngle) * this.orbitalRadius,
-      Math.sin(this.orbitalAngle) * this.orbitalRadius,
-    )
+    this.orbitalAngle += keplerianRate(this.orbitalRadius, BASE_ORBIT_K) * dt
+    const p = toCartesian({ radius: this.orbitalRadius, phase: this.orbitalAngle })
+    this.setPosition(p.x, p.y)
   }
 
   totalStored(): number {

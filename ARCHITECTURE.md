@@ -243,8 +243,9 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     `phase`); `keplerianRate(radius, k)` = `k / max(radius,1)^1.5`; `advanceOrbit`,
     `toCartesian`/`fromCartesian` (inverse projection, no presentation offset),
     `shortestAngleDelta`, `navigateToward` (bounded-slew, overrides the coast) and
-    `hasArrived`. Pure/Phaser-free. Not yet consumed by entities — WI 624 migrates the
-    asteroid/base/free-orbit duplications onto it; WI 625 makes the hauler orbital.
+    `hasArrived`. Pure/Phaser-free. **Consumed (WI 624) by `Asteroid.updateOrbit`,
+    `Base.advanceOrbit`, and the free-orbit miner/net loops in `SpaceScene` — the single
+    `keplerianRate` is now the only rate definition.** WI 625 makes the hauler orbital.
 
 - **Hud** `/src/ui/Hud.svelte`
   - Reads: `baseState`, `fleetSummary`, `autoMinerSummary`, `activeBeacons`, `attachNotifications`
