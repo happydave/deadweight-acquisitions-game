@@ -82,9 +82,12 @@ export const PARTICLE_TEXTURE_KEY = 'fx-particle'
 // Generated flame sprite (asset-harness vfx) for the thruster plume; additive on black, so it
 // drops onto the ADD-blend emitter directly. Falls back to the procedural dot if absent.
 export const FLAME_TEXTURE_KEY = 'fx-flame'
-// Generated thruster loop SFX (asset-harness audio track: Stable Audio 3 -> ffmpeg seamless loop).
-// Played (looping) while in transit; absent-asset safe. See asset-harness/audio.
+// Generated thruster SFX (asset-harness audio track: Stable Audio 3 -> ffmpeg). The loop is the
+// sustained burn bed; start/stop are one-shot ignition/shutdown transients layered over it on the
+// rising/falling edge of thrust. All absent-asset safe. See asset-harness/audio.
 export const THRUSTER_SOUND_KEY = 'sfx-thruster'
+export const THRUSTER_START_SOUND_KEY = 'sfx-thruster-start'
+export const THRUSTER_STOP_SOUND_KEY = 'sfx-thruster-stop'
 
 /** Soft round dot used (tinted) for both thruster exhaust and RCS puffs. */
 export function generateParticleTexture(scene: Phaser.Scene): void {
@@ -154,6 +157,8 @@ export class Ship extends Phaser.GameObjects.Sprite {
   private exhaustEmitter: Phaser.GameObjects.Particles.ParticleEmitter | null = null
   private exhaustPlume: Phaser.GameObjects.Image | null = null
   private thrusterSound: Phaser.Sound.BaseSound | null = null
+  private thrusterStartSound: Phaser.Sound.BaseSound | null = null
+  private thrusterStopSound: Phaser.Sound.BaseSound | null = null
   private rcsEmitter: Phaser.GameObjects.Particles.ParticleEmitter | null = null
   private rcsPuffCooldown = 0
   private artAngleOffset = 0  // render offset for atlas art orientation (0 for fallback)
@@ -607,6 +612,14 @@ export class Ship extends Phaser.GameObjects.Sprite {
       this.thrusterSound.destroy()
       this.thrusterSound = null
     }
+    if (this.thrusterStartSound !== null) {
+      this.thrusterStartSound.destroy()
+      this.thrusterStartSound = null
+    }
+    if (this.thrusterStopSound !== null) {
+      this.thrusterStopSound.destroy()
+      this.thrusterStopSound = null
+    }
     if (this.exhaustEmitter !== null) {
       this.exhaustEmitter.destroy()
       this.exhaustEmitter = null
@@ -655,9 +668,15 @@ export class Ship extends Phaser.GameObjects.Sprite {
       emitting: false,
     })
     this.rcsEmitter.setDepth(this.depth - 1)
-    // Looping thruster bed, started/stopped by transit state. Asset-absent safe.
+    // Thruster audio: looping burn bed + ignition/shutdown one-shot transients. Each asset-absent safe.
     if (this.thrusterSound === null && this.scene.cache.audio.exists(THRUSTER_SOUND_KEY)) {
       this.thrusterSound = this.scene.sound.add(THRUSTER_SOUND_KEY, { loop: true, volume: 0.35 })
+    }
+    if (this.thrusterStartSound === null && this.scene.cache.audio.exists(THRUSTER_START_SOUND_KEY)) {
+      this.thrusterStartSound = this.scene.sound.add(THRUSTER_START_SOUND_KEY, { volume: 0.4 })
+    }
+    if (this.thrusterStopSound === null && this.scene.cache.audio.exists(THRUSTER_STOP_SOUND_KEY)) {
+      this.thrusterStopSound = this.scene.sound.add(THRUSTER_STOP_SOUND_KEY, { volume: 0.4 })
     }
   }
 
@@ -692,11 +711,19 @@ export class Ship extends Phaser.GameObjects.Sprite {
         this.exhaustEmitter.setEmitterAngle({ min: back - EXHAUST_SPREAD, max: back + EXHAUST_SPREAD })
         this.exhaustEmitter.emitting = true
       }
-      if (this.thrusterSound !== null && !this.thrusterSound.isPlaying) this.thrusterSound.play()
+      // Rising edge: ignite. Layer the start transient over the loop bed.
+      if (this.thrusterSound !== null && !this.thrusterSound.isPlaying) {
+        this.thrusterSound.play()
+        this.thrusterStartSound?.play()
+      }
     } else {
       if (this.exhaustPlume !== null) this.exhaustPlume.setVisible(false)
       if (this.exhaustEmitter !== null) this.exhaustEmitter.emitting = false
-      if (this.thrusterSound !== null && this.thrusterSound.isPlaying) this.thrusterSound.stop()
+      // Falling edge: cut the bed and play the shutdown transient.
+      if (this.thrusterSound !== null && this.thrusterSound.isPlaying) {
+        this.thrusterSound.stop()
+        this.thrusterStopSound?.play()
+      }
     }
 
     // Intermittent RCS puffs from a flank while maneuvering on RCS.

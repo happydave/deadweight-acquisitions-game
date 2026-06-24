@@ -16,8 +16,11 @@ export class BootScene extends Phaser.Scene {
     this.load.atlas('dwa_planet', 'assets/dwa_planet.png', 'assets/dwa_planet.json')
     // Generated flame sprite (asset-harness vfx, additive on black) for the thruster plume.
     this.load.image('fx-flame', 'assets/fx_flame.png')
-    // Generated thruster loop SFX (asset-harness audio: Stable Audio 3 -> ffmpeg seamless loop).
+    // Generated thruster SFX (asset-harness audio: Stable Audio 3 -> ffmpeg). Loop burn bed +
+    // ignition/shutdown one-shot transients layered on the rising/falling edge of thrust.
     this.load.audio('sfx-thruster', 'assets/sfx_thruster.ogg')
+    this.load.audio('sfx-thruster-start', 'assets/sfx_thruster_start.ogg')
+    this.load.audio('sfx-thruster-stop', 'assets/sfx_thruster_stop.ogg')
   }
 
   create(): void {
