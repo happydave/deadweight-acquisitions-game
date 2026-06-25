@@ -34,10 +34,14 @@ import {
   HAULER_FUEL_MAX,
   HAULER_RCS_MAX,
   HAULER_BATTERY_MAX,
+  HAULER_REFUEL_FUEL_RATE,
+  HAULER_REFUEL_RCS_RATE,
+  HAULER_REFUEL_BATTERY_RATE,
   HAULER_FIELD_CHARGE_FUEL_RATE,
   HAULER_FIELD_CHARGE_BATTERY_RATE,
   HAULER_ATTACH_MANEUVER_MS,
 } from '../entities/Ship'
+import { refuelStep, refuelCharge } from '../world/refuel'
 
 import {
   AutoMiner,
@@ -946,18 +950,10 @@ export class SpaceScene extends Phaser.Scene {
       })
     })
     ship.on('unload-complete', () => {
+      // Tanks were filled gradually (and charged per unit) by refuelDockedShip while the
+      // hauler waited at the dock (WI 629); nothing to top up here.
       this.base.chargeDockFee(ship.dockIsPublic)
       this.releaseDockSlot(ship)
-      if (ship.thrusterFuel < HAULER_FUEL_MAX || ship.rcsFuel < HAULER_RCS_MAX) {
-        // Per-unit charge: pay in proportion to the fuel/RCS actually topped up.
-        const fuelCost = ((HAULER_FUEL_MAX - ship.thrusterFuel) / HAULER_FUEL_MAX) * this.effectiveFuelPrice()
-        const rcsCost = ((HAULER_RCS_MAX - ship.rcsFuel) / HAULER_RCS_MAX) * this.effectiveRcsPrice()
-        this.base.credits -= fuelCost + rcsCost
-        this.base.pushToStore()
-        ship.thrusterFuel = HAULER_FUEL_MAX
-        ship.rcsFuel = HAULER_RCS_MAX
-      }
-      ship.battery = HAULER_BATTERY_MAX
       ship.pushToStore()
     })
     ship.on('hangar-service-complete', () => {
@@ -2859,6 +2855,32 @@ export class SpaceScene extends Phaser.Scene {
     return effectivePrice(getPrice('rcs-refuel'), this.base.propellantCapacity, this.ships.length)
   }
 
+  /**
+   * Gradually refuel a docked (unloading) hauler's thruster fuel and RCS — charged per unit
+   * at the live price as they fill — and recharge its battery (free). Called each frame so
+   * the tanks rise smoothly over a visible duration instead of an instant top-up (WI 629).
+   */
+  private refuelDockedShip(ship: Ship, dt: number): void {
+    let charged = 0
+    if (ship.thrusterFuel < HAULER_FUEL_MAX) {
+      const { next, added } = refuelStep(ship.thrusterFuel, HAULER_FUEL_MAX, HAULER_REFUEL_FUEL_RATE, dt)
+      ship.thrusterFuel = next
+      charged += refuelCharge(added, HAULER_FUEL_MAX, this.effectiveFuelPrice())
+    }
+    if (ship.rcsFuel < HAULER_RCS_MAX) {
+      const { next, added } = refuelStep(ship.rcsFuel, HAULER_RCS_MAX, HAULER_REFUEL_RCS_RATE, dt)
+      ship.rcsFuel = next
+      charged += refuelCharge(added, HAULER_RCS_MAX, this.effectiveRcsPrice())
+    }
+    if (ship.battery < HAULER_BATTERY_MAX) {
+      ship.battery = refuelStep(ship.battery, HAULER_BATTERY_MAX, HAULER_REFUEL_BATTERY_RATE, dt).next
+    }
+    if (charged > 0) {
+      this.base.credits -= charged
+      this.base.pushToStore()
+    }
+  }
+
   private effectiveRepairPrice(): number {
     return effectivePrice(getPrice('repair-per-condition-point'), this.base.foundryCapacity, this.autoMiners.length)
   }
@@ -3227,6 +3249,10 @@ export class SpaceScene extends Phaser.Scene {
       ship.setFlybyScale(flybyScale(ship.speedMultiplier, PROXIMITY_MIN_SPEED, SHIP_FLYBY_MAX_SCALE))
       ship.updateSteering(dt)
       ship.updateThrusters(dt)
+      // Gradual dock refuel/recharge (WI 629); then push every frame so the selected
+      // ship's fuel/RCS/battery meters animate smoothly (pushToStore no-ops if unselected).
+      if (ship.shipState === 'unloading') this.refuelDockedShip(ship, dt)
+      ship.pushToStore()
       // Drive attach-maneuver progress onto the reserved miner slot (per-slot fill).
       const maneuverStart = this.shipAttachManeuver.get(ship.id)
       if (maneuverStart !== undefined) {

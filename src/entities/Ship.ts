@@ -60,6 +60,11 @@ export const HAULER_RCS_DRAIN_MANEUVER = 2
 // Time a hauler spends maneuvering to attach/recover an autominer onto an
 // attachment point. RCS is consumed during this hold via HAULER_RCS_DRAIN_MANEUVER.
 export const HAULER_ATTACH_MANEUVER_MS = 1500
+// Dock refuel/recharge rates (units/sec) — a gradual fill so resources are never topped
+// up in one frame (WI 629). Tuned so a full tank fills in ~4s.
+export const HAULER_REFUEL_FUEL_RATE = 75
+export const HAULER_REFUEL_RCS_RATE = 25
+export const HAULER_REFUEL_BATTERY_RATE = 25
 export const HAULER_FIELD_CHARGE_FUEL_RATE = 5
 export const HAULER_FIELD_CHARGE_BATTERY_RATE = 20
 
@@ -554,8 +559,20 @@ export class Ship extends Phaser.GameObjects.Sprite {
     if (this.unloadTimer < UNLOAD_DURATION) return
     if (this.attachUnloadActive) return
 
-    this.base.acceptCargo(this.cargoContents)
-    this.cargoContents = {}
+    // Cargo + attachments done — deposit once (idempotent after the bay is emptied).
+    if (Object.values(this.cargoContents).some(v => (v ?? 0) > 0)) {
+      this.base.acceptCargo(this.cargoContents)
+      this.cargoContents = {}
+    }
+    // Stay docked until the tanks are topped — the scene refuels them gradually (WI 629).
+    if (
+      this.thrusterFuel < HAULER_FUEL_MAX ||
+      this.rcsFuel < HAULER_RCS_MAX ||
+      this.battery < HAULER_BATTERY_MAX
+    ) {
+      this.pushToStore()
+      return
+    }
     this.unloadTimer = 0
     this.destroyProgressBar()
     this.shipState = 'idle'
