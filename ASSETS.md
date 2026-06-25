@@ -41,8 +41,28 @@ restrictive link in the chain. The full text is bundled at
 - Separately, AI-generated images may not be copyrightable in some jurisdictions;
   this attribution is provided as the clean, conservative posture regardless.
 
+## Generated audio (SFX)
+
+The bundled sound effects in [`public/assets/`](public/assets/) are **AI-generated**
+via the asset-harness audio pipeline:
+
+| File(s) | Contents |
+|---------|----------|
+| `sfx_thruster.ogg`, `sfx_thruster_start.ogg`, `sfx_thruster_stop.ogg` | hauler engine — sustained burn loop + ignition / shutdown transients (re-rolled, WI 630) |
+
+| Component | Role | License |
+|-----------|------|---------|
+| [Stable Audio 3 Medium](https://stability.ai) (Stability AI) | SFX generation | Stability AI Community License (free commercial use under $1M org revenue; outputs owned by the user; training data fully licensed) |
+| bundled T5Gemma text encoder | prompt encoding | Gemma Terms of Use |
+
+ffmpeg post (EBU R128 normalize, seamless-loop authoring, fades, ogg encode) adds no
+license obligations. Provenance and revenue gate recorded in the asset-harness audio
+gen log.
+
 ## Summary
 
 - **Code** → Unlicense (public domain), `UNLICENSE`.
-- **Generated assets** (`public/assets/*.png`/`*.json`) → Apache 2.0, attributed
+- **Generated sprites** (`public/assets/*.png`/`*.json`) → Apache 2.0, attributed
   above, license text in `licenses/Apache-2.0.txt`.
+- **Generated audio** (`public/assets/*.ogg`) → Stability AI Community License
+  (revenue-gated free commercial use), attributed above.

@@ -262,10 +262,11 @@ export class Ship extends Phaser.GameObjects.Sprite {
     )
   }
 
-  /** True while the engine is actually firing (drives fly-by / slowdown). Reflects the
-   *  previous frame's burn decision when read by the scene before `updateSteering`. */
+  /** Gate for fly-by looming + proximity slowdown: true while on a powered transit. Uses
+   *  the stable transit STATE, not the per-frame `underThrust` gate — the latter flickers
+   *  as the lead-intercept course-corrects, which would pulse the hull's display size. */
   isThrusting(): boolean {
-    return this.underThrust
+    return this.inTransit()
   }
 
   updateSteering(dt: number): void {
@@ -710,15 +711,22 @@ export class Ship extends Phaser.GameObjects.Sprite {
         this.exhaustEmitter.setEmitterAngle({ min: back - EXHAUST_SPREAD, max: back + EXHAUST_SPREAD })
         this.exhaustEmitter.emitting = true
       }
-      // Rising edge: ignite. Layer the start transient over the loop bed.
+    } else {
+      if (this.exhaustPlume !== null) this.exhaustPlume.setVisible(false)
+      if (this.exhaustEmitter !== null) this.exhaustEmitter.emitting = false
+    }
+
+    // Engine audio is gated on the transit STATE, not the per-frame `underThrust` gate:
+    // the latter flickers as the lead-intercept makes tiny course corrections across
+    // THRUST_EPSILON, which would rapid-fire the ignition/shutdown one-shots and chop the
+    // loop. Tied to inTransit it fires once per trip — ignition on departure, shutdown on
+    // arrival. (The plume above stays on `underThrust` so it still cuts during a coast.)
+    if (this.inTransit()) {
       if (this.thrusterSound !== null && !this.thrusterSound.isPlaying) {
         this.thrusterSound.play()
         this.thrusterStartSound?.play()
       }
     } else {
-      if (this.exhaustPlume !== null) this.exhaustPlume.setVisible(false)
-      if (this.exhaustEmitter !== null) this.exhaustEmitter.emitting = false
-      // Falling edge: cut the bed and play the shutdown transient.
       if (this.thrusterSound !== null && this.thrusterSound.isPlaying) {
         this.thrusterSound.stop()
         this.thrusterStopSound?.play()
