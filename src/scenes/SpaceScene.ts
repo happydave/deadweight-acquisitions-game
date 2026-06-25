@@ -21,7 +21,7 @@ import {
 } from '../world/worldConfig'
 import { Asteroid } from '../entities/Asteroid'
 import { Base, generateBaseTexture, BASE_STORAGE_CAPACITY, ORE_SILO_CAPACITY } from '../entities/Base'
-import { Planet, generatePlanetTexture } from '../entities/Planet'
+import { Planet, generatePlanetTexture, PLANET_VARIANT_COUNT } from '../entities/Planet'
 import {
   Ship,
   generateShipTexture,
@@ -246,7 +246,6 @@ export class SpaceScene extends Phaser.Scene {
     generateAutoMinerTexture(this)
     generateCargoNetTexture(this)
     this.tetherGfx = this.add.graphics()
-    this.spawnPlanet()
 
     const save = GameSaveService.load()
     if (save !== null) {
@@ -259,6 +258,10 @@ export class SpaceScene extends Phaser.Scene {
       this.advanceSchedule(false) // schedule the first market event
       this.pushOreSiloStore(false)
     }
+
+    // After the world (and thus worldSeed) is established in either path, so the planet
+    // variant is deterministic and stable across reload.
+    this.spawnPlanet()
 
     this.minimap = this.add.graphics()
     this.minimap.setScrollFactor(0)
@@ -709,7 +712,8 @@ export class SpaceScene extends Phaser.Scene {
   }
 
   private spawnPlanet(): void {
-    new Planet(this)
+    const variant = (gameState.worldSeed >>> 0) % PLANET_VARIANT_COUNT
+    new Planet(this, variant)
   }
 
   private spawnWorld(): void {

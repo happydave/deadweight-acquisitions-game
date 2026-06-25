@@ -16,7 +16,7 @@ not hand-drawn, via the "asset-harness" clean-license pipeline:
 | `dwa_ships` | player hauler, mining vessel |
 | `dwa_station` | station modules (hub, tank, habitat, solar, dock) |
 | `dwa_asteroids` | per-resource asteroids (iron, ice, silicates, rare-metals) + an `unknown` variant |
-| `dwa_planet` | gas-giant planet |
+| `dwa_planet` | eight planet variants (`planet-0`..`planet-7`); one chosen per game from the world seed (WI 619) |
 
 ### Generation chain and licenses
 

@@ -2,9 +2,11 @@ import Phaser from 'phaser'
 
 export const PLANET_TEXTURE_KEY = 'planet'
 export const PLANET_RADIUS = 280
-// Generated planet sprite (asset-harness). Single frame 'planet'; pole-on gas giant with an
-// off-centre storm so the slow spin reads.
+// Generated planet sprites (asset-harness). Frames `planet-0 .. planet-(N-1)`; pole-on
+// worlds with an off-centre storm so the slow spin reads. The active variant is chosen per
+// game from the world seed (WI 619).
 export const PLANET_ATLAS_KEY = 'dwa_planet'
+export const PLANET_VARIANT_COUNT = 8
 const PLANET_SPIN_MS = 120000  // one slow revolution (~2 min); we view a pole, so spin about z
 
 export function generatePlanetTexture(scene: Phaser.Scene): void {
@@ -35,9 +37,10 @@ export function generatePlanetTexture(scene: Phaser.Scene): void {
 }
 
 export class Planet extends Phaser.GameObjects.Image {
-  constructor(scene: Phaser.Scene) {
-    const useAtlas = scene.textures.exists(PLANET_ATLAS_KEY)
-    super(scene, 0, 0, useAtlas ? PLANET_ATLAS_KEY : PLANET_TEXTURE_KEY, useAtlas ? 'planet' : undefined)
+  constructor(scene: Phaser.Scene, variant = 0) {
+    const frame = `planet-${variant}`
+    const useAtlas = scene.textures.exists(PLANET_ATLAS_KEY) && scene.textures.get(PLANET_ATLAS_KEY).has(frame)
+    super(scene, 0, 0, useAtlas ? PLANET_ATLAS_KEY : PLANET_TEXTURE_KEY, useAtlas ? frame : undefined)
     scene.add.existing(this)
     this.setDepth(-10)
     if (useAtlas) this.setDisplaySize(PLANET_RADIUS * 2, PLANET_RADIUS * 2)

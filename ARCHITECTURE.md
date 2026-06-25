@@ -34,8 +34,8 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
   - Inputs: preloads the generated asset-harness atlases — `dwa_ships`
     (frames `hauler`, `miner`), `dwa_station` (frames `hub`, `tank`, `habitat`,
     `solar`, `dock`), `dwa_asteroids` (frames `iron`, `ice`, `silicates`,
-    `rare-metals`, `unknown`), and `dwa_planet` (frame `planet`). All Apache/MIT
-    (Z-Image clean stack).
+    `rare-metals`, `unknown`), and `dwa_planet` (frames `planet-0`..`planet-7`). All
+    Apache/MIT (Z-Image clean stack).
   - Outputs: transitions to MainMenuScene
 
 - **MainMenuScene** `/src/scenes/MainMenuScene.ts`
@@ -183,8 +183,10 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     `SHIP_COMMISSION_COST`, `BASE_ORBIT_K` (and station purchase costs)
 
 - **Planet** `/src/entities/Planet.ts`
-  - Visual-only; at world origin; no game logic. Renders the generated `dwa_planet`
-    sprite (WI 584) sized to `PLANET_RADIUS` and slowly z-rotating (looping tween;
+  - Visual-only; at world origin; no game logic. Renders one of eight generated
+    `dwa_planet` variants — frame `planet-${variant}`, `variant = worldSeed %
+    PLANET_VARIANT_COUNT` so it is random per game and stable across reload (WI 619; no
+    save field) — sized to `PLANET_RADIUS` and slowly z-rotating (looping tween;
     off-centre storm makes the spin read); procedural-texture fallback. Rotation is
     cosmetic — the slowdown uses the separate `PROXIMITY_PLANET_RADIUS`.
 
