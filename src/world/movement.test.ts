@@ -10,7 +10,10 @@ import {
   navigateToward,
   hasArrived,
   leadInterceptStep,
+  planManeuver,
+  planManeuverLeg,
   type OrbitalElements,
+  type ManeuverEnvelope,
 } from './movement'
 import { ORBITAL_K } from './worldConfig'
 
@@ -231,5 +234,162 @@ describe('leadInterceptStep', () => {
       const maneuverAngular = SPEED / radius
       expect(maneuverAngular).toBeGreaterThan(keplerianRate(radius, ORBITAL_K))
     }
+  })
+})
+
+describe('planManeuver / planManeuverLeg (WI 751)', () => {
+  const FLOOR = 320 // planet radius (280) + margin
+  // A representative hauler envelope. thrustAccel=60 → burnTime=3s, fullDist=180²/60=540.
+  const env = (over: Partial<ManeuverEnvelope> = {}): ManeuverEnvelope => ({
+    cruiseSpeed: 180,
+    thrustAccel: 60,
+    thrusterDrainPerSec: 3,
+    rcsDrainPerSec: 2,
+    rcsSecondsPerLeg: 4,
+    thrusterFuel: 300,
+    rcs: 100,
+    emergencyReserve: 100,
+    ...over,
+  })
+  const REFUEL: OrbitalElements = { radius: 500, phase: 0 } // stands in for the base
+
+  describe('static target', () => {
+    // Two bodies on radius 650, 1 rad apart; the chord clears the floor (closest ≈ 570).
+    const ship: OrbitalElements = { radius: 650, phase: 0 }
+    const target: OrbitalElements = { radius: 650, phase: 1 }
+
+    it('ETA matches distance/cruise + one burn time, and prices two full burns', () => {
+      const leg = planManeuverLeg(ship, target, 0, env(), FLOOR)
+      const chord = 2 * 650 * Math.sin(0.5) // ≈ 623.3, > fullDist so trapezoidal
+      const burnTime = 180 / 60
+      expect(leg.eta).toBeCloseTo(chord / 180 + burnTime, 3)
+      expect(leg.thrusterFuel).toBeCloseTo(3 * 2 * burnTime, 6) // = 18
+      expect(leg.departureBurn).toBeCloseTo(9)
+      expect(leg.brakeBurn).toBeCloseTo(9)
+      expect(leg.minRadius).toBeGreaterThan(FLOOR) // chord never dips to the floor
+    })
+
+    it('a static target carries a zero error bound', () => {
+      const leg = planManeuverLeg(ship, target, 0, env(), FLOOR)
+      expect(leg.errorBound).toBe(0)
+    })
+
+    it('predicts a brake-point short of the target, still inside the playfield', () => {
+      const leg = planManeuverLeg(ship, target, 0, env(), FLOOR)
+      expect(Number.isFinite(leg.brakePoint.radius)).toBe(true)
+      expect(Number.isFinite(leg.brakePoint.phase)).toBe(true)
+      // brake-point sits between ship and target along the approach → phase in (0, 1)
+      expect(leg.brakePoint.phase).toBeGreaterThan(0)
+      expect(leg.brakePoint.phase).toBeLessThan(1)
+    })
+  })
+
+  describe('moving target', () => {
+    it('leads the target: the aim point is self-consistent with the ETA', () => {
+      const ship: OrbitalElements = { radius: 650, phase: 0 }
+      const target: OrbitalElements = { radius: 1200, phase: 1 }
+      const rate = keplerianRate(1200, ORBITAL_K)
+      const leg = planManeuverLeg(ship, target, rate, env(), FLOOR)
+      // Where the target will be after `eta`; the chord to it must match the planned path
+      // length implied by the ETA (trapezoidal: eta = path/cruise + burnTime).
+      const aim = advanceOrbit(target, ORBITAL_K, leg.eta)
+      const here = toCartesian(ship)
+      const there = toCartesian(aim)
+      const chord = Math.hypot(there.x - here.x, there.y - here.y)
+      const impliedPath = (leg.eta - 180 / 60) * 180
+      expect(impliedPath).toBeCloseTo(chord, 0)
+    })
+  })
+
+  describe('round-trip feasibility (Finding 2)', () => {
+    const ship: OrbitalElements = { radius: 650, phase: 0 }
+    const target: OrbitalElements = { radius: 1200, phase: 2 }
+    const rate = keplerianRate(1200, ORBITAL_K)
+
+    it('is feasible when target AND the return to refuel are both affordable', () => {
+      const plan = planManeuver(ship, target, rate, REFUEL, env(), FLOOR, ORBITAL_K)
+      expect(plan.feasible).toBe(true)
+    })
+
+    it('is INFEASIBLE when the ship could reach the target but not then reach refuel', () => {
+      // Working fuel = thrusterFuel - reserve. Size it to cover the outbound burns but not
+      // the round trip — the exact strand-a-ship case one-way reachability would miss.
+      const plan0 = planManeuver(ship, target, rate, REFUEL, env(), FLOOR, ORBITAL_K)
+      const roundTrip = plan0.outbound.thrusterFuel + plan0.returnLeg.thrusterFuel
+      const oneWay = plan0.outbound.thrusterFuel
+      // Reserve chosen so working fuel lands strictly between one-way and round-trip cost.
+      const working = (oneWay + roundTrip) / 2
+      const e = env({ thrusterFuel: working + 100, emergencyReserve: 100 })
+      const plan = planManeuver(ship, target, rate, REFUEL, e, FLOOR, ORBITAL_K)
+      expect(working).toBeGreaterThanOrEqual(oneWay) // outbound alone WAS affordable
+      expect(working).toBeLessThan(roundTrip)        // round trip was not
+      expect(plan.feasible).toBe(false)
+    })
+
+    it('excludes the emergency reserve from working fuel', () => {
+      const plan = planManeuver(ship, target, rate, REFUEL, env({ thrusterFuel: 40, emergencyReserve: 30 }), FLOOR, ORBITAL_K)
+      // Only 10 units above reserve — far below two-leg burn cost → infeasible.
+      expect(plan.feasible).toBe(false)
+    })
+  })
+
+  describe('transfer-arc containment (Finding 3)', () => {
+    it('clamps a planet-crossing transfer to the floor', () => {
+      // Opposite sides of the planet on radius 1200: the straight chord passes through the
+      // origin, so a ballistic path would dip far below the floor.
+      const ship: OrbitalElements = { radius: 1200, phase: 0 }
+      const target: OrbitalElements = { radius: 1200, phase: Math.PI }
+      const leg = planManeuverLeg(ship, target, 0, env(), FLOOR)
+      expect(leg.minRadius).toBeCloseTo(FLOOR)
+      // The floor-respecting detour is longer than the straight chord (2·1200).
+      expect((leg.eta - 180 / 60) * 180).toBeGreaterThan(2 * 1200)
+    })
+
+    it('leaves a clearing transfer un-clamped (minRadius above the floor)', () => {
+      const ship: OrbitalElements = { radius: 650, phase: 0 }
+      const target: OrbitalElements = { radius: 650, phase: 0.6 }
+      const leg = planManeuverLeg(ship, target, 0, env(), FLOOR)
+      expect(leg.minRadius).toBeGreaterThan(FLOOR)
+    })
+  })
+
+  describe('estimate uncertainty (Finding 1)', () => {
+    const ship: OrbitalElements = { radius: 650, phase: 0 }
+    const target: OrbitalElements = { radius: 1200, phase: 1.5 }
+
+    it('grows with the target angular speed (same geometry, faster target)', () => {
+      const rate = keplerianRate(1200, ORBITAL_K)
+      const slow = planManeuverLeg(ship, target, rate, env(), FLOOR)
+      const fast = planManeuverLeg(ship, target, rate * 3, env(), FLOOR)
+      expect(fast.errorBound).toBeGreaterThan(slow.errorBound)
+    })
+
+    it('grows with trip time (farther target, same rate)', () => {
+      const rate = 0.01
+      const near = planManeuverLeg(ship, { radius: 1200, phase: 0.5 }, rate, env(), FLOOR)
+      const far = planManeuverLeg(ship, { radius: 1200, phase: 2.5 }, rate, env(), FLOOR)
+      expect(far.eta).toBeGreaterThan(near.eta)
+      expect(far.errorBound).toBeGreaterThan(near.errorBound)
+    })
+  })
+
+  describe('edge cases', () => {
+    it('handles a zero-distance plan without divide-by-zero', () => {
+      const at: OrbitalElements = { radius: 650, phase: 1 }
+      const leg = planManeuverLeg(at, at, 0, env(), FLOOR)
+      expect(leg.eta).toBeCloseTo(0)
+      expect(leg.thrusterFuel).toBeCloseTo(0)
+      expect(leg.rcs).toBe(0)
+      expect(leg.errorBound).toBe(0)
+    })
+
+    it('returns a well-defined infeasible plan for a non-positive envelope', () => {
+      const ship: OrbitalElements = { radius: 650, phase: 0 }
+      const target: OrbitalElements = { radius: 1200, phase: 1 }
+      const plan = planManeuver(ship, target, 0.01, REFUEL, env({ cruiseSpeed: 0 }), FLOOR, ORBITAL_K)
+      expect(plan.feasible).toBe(false)
+      expect(Number.isFinite(plan.eta)).toBe(false)
+      expect(Number.isNaN(plan.eta)).toBe(false)
+    })
   })
 })

@@ -174,3 +174,234 @@ export function leadInterceptStep(
 
   return { next, thrusting }
 }
+
+// --- Maneuver planner + cost estimator (WI 751, pure) ---
+// A burn-coast-burn *planner* and the cost *estimator* the dispatcher (WI 622) consumes.
+// Given a ship's elements + performance envelope and a target's elements + Keplerian rate,
+// it produces a plan (co-solved departure/brake burns, a predicted brake-point, a
+// floor-respecting transfer) and prices it (ETA, thruster fuel, RCS, round-trip
+// feasibility, error bound). Pure and Phaser-free — no behavior change until the executor
+// (WI 752) consumes it. Design: design-orbital-transfer.md ("cinematic-but-honest").
+
+/**
+ * A ship's performance envelope, passed in rather than imported so the planner stays pure
+ * and unit-testable. `thrustAccel` is the burn characterization this estimator introduces
+ * (the runtime has no acceleration today — `SHIP_SPEED` is an instantaneous cap); the
+ * WI 752 executor must burn by the same model or executed cost will not match the estimate.
+ */
+export interface ManeuverEnvelope {
+  cruiseSpeed: number          // world units/sec — closing/coast speed (SHIP_SPEED)
+  thrustAccel: number          // world units/sec² — main-thruster acceleration
+  thrusterDrainPerSec: number  // thruster fuel drained per second of burn
+  rcsDrainPerSec: number       // RCS drained per second of maneuver
+  rcsSecondsPerLeg: number     // combined clearance+flip+terminal RCS seconds for one leg
+  thrusterFuel: number         // currently available thruster fuel
+  rcs: number                  // currently available RCS
+  emergencyReserve: number     // thruster fuel held back as emergency reserve (unavailable)
+}
+
+/** Cost/plan of a single burn-coast-burn leg from one point to another. */
+export interface ManeuverLeg {
+  eta: number                  // seconds, coast+burns
+  thrusterFuel: number         // total thruster fuel for the two burns
+  rcs: number                  // RCS for clearance+flip+terminal
+  departureBurn: number        // thruster fuel attributed to the departure burn
+  brakeBurn: number            // thruster fuel attributed to the brake burn
+  minRadius: number            // transfer minimum radius (never below the floor)
+  brakePoint: OrbitalElements  // predicted elements where coast ends / braking begins
+  errorBound: number           // positional uncertainty ≈ eta · |targetRate| · targetRadius
+}
+
+/** A full plan: the outbound trip the dispatcher prices, plus round-trip feasibility. */
+export interface ManeuverPlan {
+  eta: number                  // outbound ETA (the "time to reach")
+  thrusterFuel: number         // outbound thruster fuel (the "fuel to reach")
+  rcs: number                  // outbound RCS
+  feasible: boolean            // reach target AND retain reserve to reach nearest refuel
+  errorBound: number           // outbound error bound
+  minRadius: number            // round-trip transfer minimum radius (never below floor)
+  brakePoint: OrbitalElements  // outbound predicted brake-point
+  departureBurn: number        // outbound departure-burn fuel
+  brakeBurn: number            // outbound brake-burn fuel
+  outbound: ManeuverLeg        // ship → target
+  returnLeg: ManeuverLeg       // target(at arrival) → nearest refuel
+}
+
+/** Distance from the world origin to the closest point on segment A→B. */
+function segmentMinRadius(a: Vec2, b: Vec2): number {
+  const abx = b.x - a.x
+  const aby = b.y - a.y
+  const len2 = abx * abx + aby * aby
+  if (len2 < 1e-12) return Math.hypot(a.x, a.y)
+  let t = -(a.x * abx + a.y * aby) / len2
+  t = Math.max(0, Math.min(1, t))
+  return Math.hypot(a.x + t * abx, a.y + t * aby)
+}
+
+/**
+ * Path length and minimum radius of a transfer from A to B that must not dip below
+ * `floor`. When the straight chord already clears the floor, the path is the chord. When
+ * it would pass nearer the origin than the floor (a ballistic arc can, unlike the Phase 6
+ * slew — review Finding 3), the path is the taut-string route grazing the floor circle, so
+ * the reported minimum radius is exactly the floor. Endpoints at or inside the floor are
+ * degenerate (real bodies orbit above the planet); handled defensively without wrapping.
+ */
+function transferGeometry(a: Vec2, b: Vec2, floor: number): { pathLength: number; minRadius: number } {
+  const straight = Math.hypot(b.x - a.x, b.y - a.y)
+  const segMin = segmentMinRadius(a, b)
+  const ra = Math.hypot(a.x, a.y)
+  const rb = Math.hypot(b.x, b.y)
+  if (segMin >= floor) return { pathLength: straight, minRadius: segMin }
+  if (ra <= floor || rb <= floor) return { pathLength: straight, minRadius: Math.max(floor, segMin) }
+  // Taut-string detour around a disk of radius `floor`.
+  const tangA = Math.sqrt(Math.max(0, ra * ra - floor * floor))
+  const tangB = Math.sqrt(Math.max(0, rb * rb - floor * floor))
+  const cosAB = Math.max(-1, Math.min(1, (a.x * b.x + a.y * b.y) / (ra * rb)))
+  const angAB = Math.acos(cosAB)
+  const arc = Math.max(0, angAB - Math.acos(floor / ra) - Math.acos(floor / rb))
+  return { pathLength: tangA + tangB + floor * arc, minRadius: floor }
+}
+
+/**
+ * Burn kinematics for covering `pathLength` at the envelope's acceleration and cruise
+ * speed: a trapezoidal accelerate→cruise→brake profile when the path is long enough to
+ * reach cruise, otherwise a triangular accelerate→brake profile. Returns the travel ETA,
+ * total burn fuel (split evenly between departure and brake), and the brake distance.
+ */
+function burnKinematics(
+  pathLength: number,
+  env: ManeuverEnvelope,
+): { eta: number; thrusterFuel: number; brakeDist: number } {
+  const cs = env.cruiseSpeed
+  const a = env.thrustAccel
+  const fullDist = (cs * cs) / a // accel distance + brake distance at full cruise
+  if (pathLength >= fullDist) {
+    const burnTime = cs / a
+    return {
+      eta: pathLength / cs + burnTime,
+      thrusterFuel: env.thrusterDrainPerSec * 2 * burnTime,
+      brakeDist: (cs * cs) / (2 * a),
+    }
+  }
+  const peak = Math.sqrt(a * pathLength)
+  const halfTime = peak / a
+  return {
+    eta: 2 * halfTime,
+    thrusterFuel: env.thrusterDrainPerSec * 2 * halfTime,
+    brakeDist: pathLength / 2,
+  }
+}
+
+/** A fresh, well-defined infeasible leg (no shared mutable state — the planner is pure). */
+function infeasibleLeg(): ManeuverLeg {
+  return {
+    eta: Infinity,
+    thrusterFuel: Infinity,
+    rcs: Infinity,
+    departureBurn: Infinity,
+    brakeBurn: Infinity,
+    minRadius: 0,
+    brakePoint: { radius: 0, phase: 0 },
+    errorBound: Infinity,
+  }
+}
+
+/**
+ * Plan and price one burn-coast-burn leg from `from` to a target moving at `targetRate`.
+ * The aim point leads the target by its Keplerian advance over the (co-solved) ETA — the
+ * same lead model as `leadInterceptStep` — found by a few fixed-point iterations. The
+ * transfer respects the min-radius `floor`; the predicted brake-point sits `brakeDist`
+ * short of the aim point along the approach. A non-positive cruise speed or acceleration
+ * yields a well-defined infeasible leg rather than a divide-by-zero.
+ */
+export function planManeuverLeg(
+  from: OrbitalElements,
+  target: OrbitalElements,
+  targetRate: number,
+  env: ManeuverEnvelope,
+  floor: number,
+): ManeuverLeg {
+  if (env.cruiseSpeed <= 0 || env.thrustAccel <= 0) return infeasibleLeg()
+
+  const here = toCartesian(from)
+  let eta = 0
+  let geom = { pathLength: 0, minRadius: floor }
+  let kin = { eta: 0, thrusterFuel: 0, brakeDist: 0 }
+  let aim: OrbitalElements = target
+  for (let i = 0; i < 6; i++) {
+    aim = { radius: target.radius, phase: target.phase + targetRate * eta }
+    geom = transferGeometry(here, toCartesian(aim), floor)
+    kin = burnKinematics(geom.pathLength, env)
+    eta = kin.eta
+  }
+
+  const aimC = toCartesian(aim)
+  const dx = aimC.x - here.x
+  const dy = aimC.y - here.y
+  const chord = Math.hypot(dx, dy)
+  const back = Math.min(kin.brakeDist, chord)
+  const brakePoint =
+    chord > 1e-9
+      ? fromCartesian(aimC.x - (dx / chord) * back, aimC.y - (dy / chord) * back)
+      : aim
+  const rcs = geom.pathLength > 1e-6 ? env.rcsDrainPerSec * env.rcsSecondsPerLeg : 0
+
+  return {
+    eta,
+    thrusterFuel: kin.thrusterFuel,
+    rcs,
+    departureBurn: kin.thrusterFuel / 2,
+    brakeBurn: kin.thrusterFuel / 2,
+    minRadius: geom.minRadius,
+    brakePoint,
+    errorBound: eta * Math.abs(targetRate) * target.radius,
+  }
+}
+
+/**
+ * Plan and price a full trip: the outbound leg to the target (what the dispatcher's cost
+ * function reads) plus a round-trip feasibility check that the ship, once at the target,
+ * still retains enough thruster (above its emergency reserve) and RCS to reach the nearest
+ * refuel point (review Finding 2 — one-way reachability can strand a ship). The refuel
+ * leg starts from the target's *predicted arrival* elements; the refuel point's own motion
+ * is derived from `k` and is second-order for feasibility (absorbed by the error bound).
+ */
+export function planManeuver(
+  ship: OrbitalElements,
+  target: OrbitalElements,
+  targetRate: number,
+  refuel: OrbitalElements,
+  env: ManeuverEnvelope,
+  floor: number,
+  k: number,
+): ManeuverPlan {
+  const outbound = planManeuverLeg(ship, target, targetRate, env, floor)
+  const arrival: OrbitalElements = {
+    radius: target.radius,
+    phase: target.phase + targetRate * outbound.eta,
+  }
+  const returnLeg = planManeuverLeg(arrival, refuel, keplerianRate(refuel.radius, k), env, floor)
+
+  const thrusterNeeded = outbound.thrusterFuel + returnLeg.thrusterFuel
+  const rcsNeeded = outbound.rcs + returnLeg.rcs
+  const workingThruster = env.thrusterFuel - env.emergencyReserve
+  const feasible =
+    Number.isFinite(thrusterNeeded) &&
+    Number.isFinite(rcsNeeded) &&
+    workingThruster >= thrusterNeeded &&
+    env.rcs >= rcsNeeded
+
+  return {
+    eta: outbound.eta,
+    thrusterFuel: outbound.thrusterFuel,
+    rcs: outbound.rcs,
+    feasible,
+    errorBound: outbound.errorBound,
+    minRadius: Math.min(outbound.minRadius, returnLeg.minRadius),
+    brakePoint: outbound.brakePoint,
+    departureBurn: outbound.departureBurn,
+    brakeBurn: outbound.brakeBurn,
+    outbound,
+    returnLeg,
+  }
+}

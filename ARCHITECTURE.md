@@ -265,6 +265,22 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     step returning the next elements and a thrust/coast flag, unit-tested against a moving
     target (the convergence the WI 625 checkpoint caught). `navigateToward` remains as a
     general bounded-slew primitive.
+  - **Maneuver planner + cost estimator (WI 751, Phase 7 nav foundation):** a pure
+    burn-coast-burn *planner* and the trip *estimator* the Dispatcher v2 (WI 622) will
+    price ships with. `planManeuverLeg(from, target, targetRate, env, floor)` co-solves a
+    departure and brake burn (trapezoidal accel→cruise→brake, triangular for short hops),
+    returning `{eta, thrusterFuel, rcs, departureBurn, brakeBurn, minRadius, brakePoint,
+    errorBound}`; `planManeuver(ship, target, targetRate, refuel, env, floor, k)` wraps it
+    with **round-trip feasibility** (reach the target *and* retain reserve — above the
+    emergency reserve — to reach the nearest refuel; design Finding 2). The transfer
+    minimum radius is clamped to a caller-supplied `floor` via a taut-string detour so a
+    ballistic arc never dips through the planet (Finding 3); the `errorBound`
+    (≈ `eta · |targetRate| · targetRadius`) exposes estimate uncertainty so WI 622 can set
+    reassignment hysteresis above it (Finding 1). Envelope constants are passed in
+    (`ManeuverEnvelope`), not imported, to keep the module pure. **No runtime behavior
+    change** — the executor that consumes the plan is WI 752. `thrustAccel` is the burn
+    characterization this estimator introduces (the runtime has no acceleration today);
+    WI 752 must burn by the same model.
 
 - **Hud** `/src/ui/Hud.svelte`
   - Reads: `baseState`, `fleetSummary`, `autoMinerSummary`, `activeBeacons`, `attachNotifications`
