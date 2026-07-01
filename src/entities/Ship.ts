@@ -65,7 +65,8 @@ export const HAULER_FUEL_EMERGENCY_RESERVE = 100
 // characterization the executor and estimator share (SHIP_SPEED / ACCEL = burn time ≈ 3s).
 export const HAULER_THRUST_ACCEL = 60          // world units/sec²
 export const HAULER_CLEARANCE_SECONDS = 0.5    // RCS station-clearance before departure
-export const HAULER_FLIP_SECONDS = 0.4         // RCS reorient before braking
+export const HAULER_FLIP_SECONDS = 1.2         // RCS reorient before braking (visible turn)
+export const MANEUVER_ROTATE_RATE = 200        // deg/sec: bounded RCS rotation toward facing
 export const MANEUVER_TERMINAL_CAPTURE = 45    // distance at which brake hands to the slew
 export const MANEUVER_FLOOR_MARGIN = 60        // transfer min-radius = planet radius + margin
 export const HAULER_BATTERY_MAX = 100
@@ -200,6 +201,8 @@ export class Ship extends Phaser.GameObjects.Sprite {
   // Whether the ship was in a tasked transit last frame — gates the executor's `parked`
   // flag (a fresh order clears its body; an in-flight resume skips straight to coast).
   private prevTaskedTransit = false
+  // True while the maneuver executor is flipping the hull (RCS rotation) — fires RCS puffs.
+  private maneuverRotating = false
 
   constructor(
     scene: Phaser.Scene,
@@ -442,15 +445,33 @@ export class Ship extends Phaser.GameObjects.Sprite {
     this.thrusterFuel = Math.max(0, this.thrusterFuel - step.thrusterDraw)
     this.rcsFuel = Math.max(0, this.rcsFuel - step.rcsDraw)
     this.underThrust = step.burning
+    this.maneuverRotating = step.rotating
     if (step.burning) {
       this.battery = Math.min(HAULER_BATTERY_MAX, this.battery + HAULER_BATTERY_CHARGE_RATE * dt)
     }
-    this.applyElements(step.next)
+    // Position from the executor; heading rotates toward the phase's intended facing
+    // (retrograde while flipping/braking) at a bounded RCS rate — not snapped to travel — so
+    // the hull visibly turns around before braking rather than flipping instantly (WI 770).
+    this.setPosition(toCartesian(step.next).x, toCartesian(step.next).y)
+    this.orbitalRadius = step.next.radius
+    this.orbitalAngle = step.next.phase
+    this.rotateHeadingToward(Phaser.Math.RadToDeg(step.headingTarget), dt)
     if (step.arrived) {
       this.executor = null
+      this.maneuverRotating = false
       onArrive()
     }
     return true
+  }
+
+  /** Rotates `heading` toward `targetDeg` by at most `MANEUVER_ROTATE_RATE·dt` (RCS turn). */
+  private rotateHeadingToward(targetDeg: number, dt: number): void {
+    const diff = Phaser.Math.Angle.ShortestBetween(this.heading, targetDeg) // degrees, [-180,180]
+    const maxStep = MANEUVER_ROTATE_RATE * dt
+    this.heading = Phaser.Math.Angle.WrapDegrees(
+      this.heading + Math.sign(diff) * Math.min(Math.abs(diff), maxStep),
+    )
+    this.setAngle(this.heading + this.artAngleOffset)
   }
 
   /**
@@ -850,8 +871,9 @@ export class Ship extends Phaser.GameObjects.Sprite {
       }
     }
 
-    // Intermittent RCS puffs from a flank while maneuvering on RCS.
-    if (this.inManeuver()) {
+    // Intermittent RCS puffs from a flank while maneuvering on RCS, or while flipping the
+    // hull retrograde before a brake burn (WI 770 — reads as an RCS-powered rotation).
+    if (this.inManeuver() || this.maneuverRotating) {
       this.rcsPuffCooldown -= dt
       if (this.rcsPuffCooldown <= 0) {
         this.rcsPuffCooldown = RCS_PUFF_INTERVAL

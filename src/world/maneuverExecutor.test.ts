@@ -132,6 +132,70 @@ describe('advanceManeuver — full run to a MOVING target (convergence preserved
   })
 })
 
+describe('advanceManeuver — hull facing (WI 770 RCS flip)', () => {
+  const norm = (a: number): number => {
+    let d = a % (2 * Math.PI)
+    if (d > Math.PI) d -= 2 * Math.PI
+    if (d < -Math.PI) d += 2 * Math.PI
+    return d
+  }
+  it('faces prograde on coast and retrograde on brake (turn-around before burn)', () => {
+    const p = params()
+    let cur: OrbitalElements = { radius: 650, phase: 0 }
+    const target: OrbitalElements = { radius: 650, phase: 1.2 }
+    let st = beginManeuver(cur, target, 0, p, true)
+    let coastDiff: number | null = null
+    let brakeDiff: number | null = null
+    for (let i = 0; i < 4000; i++) {
+      const step = advanceManeuver(st, cur, target, p, DT)
+      const here = toCartesian(cur)
+      const there = toCartesian(target)
+      const dirToTarget = Math.atan2(there.y - here.y, there.x - here.x)
+      const diff = Math.abs(norm(step.headingTarget - dirToTarget))
+      if (step.state.phase === 'coast' && coastDiff === null) coastDiff = diff
+      if (step.state.phase === 'brake' && brakeDiff === null) brakeDiff = diff
+      cur = step.next
+      st = step.state
+      if (step.arrived) break
+    }
+    expect(coastDiff).not.toBeNull()
+    expect(brakeDiff).not.toBeNull()
+    expect(coastDiff!).toBeLessThan(1e-6)          // prograde: nose toward target
+    expect(brakeDiff!).toBeCloseTo(Math.PI, 5)     // retrograde: nose backward for braking
+  })
+  it('gives the brake burn a meaningful duration (flip does not eat the braking distance)', () => {
+    const p = params()
+    let cur: OrbitalElements = { radius: 650, phase: 0 }
+    const target: OrbitalElements = { radius: 1400, phase: 1.5 } // a long transfer
+    let st = beginManeuver(cur, target, 0, p, true)
+    let brakeFrames = 0
+    for (let i = 0; i < 6000; i++) {
+      const step = advanceManeuver(st, cur, target, p, DT)
+      if (step.state.phase === 'brake') brakeFrames++
+      cur = step.next
+      st = step.state
+      if (step.arrived) break
+    }
+    // Regression guard: the brake burn should last well over half a second, not a frame or two.
+    expect(brakeFrames * DT).toBeGreaterThan(0.5)
+  })
+  it('flags `rotating` only during the flip phase (drives RCS puffs)', () => {
+    const p = params()
+    let cur: OrbitalElements = { radius: 650, phase: 0 }
+    const target: OrbitalElements = { radius: 650, phase: 1.2 }
+    let st = beginManeuver(cur, target, 0, p, true)
+    const rotatingPhases = new Set<ManeuverPhase>()
+    for (let i = 0; i < 4000; i++) {
+      const step = advanceManeuver(st, cur, target, p, DT)
+      if (step.rotating) rotatingPhases.add(step.state.phase)
+      cur = step.next
+      st = step.state
+      if (step.arrived) break
+    }
+    expect([...rotatingPhases]).toEqual(['flip'])
+  })
+})
+
 describe('advanceManeuver — thruster cost tracks the plan estimate', () => {
   it('actual thruster burned is near the WI 751 planned two-burn cost', () => {
     const res = run({ radius: 650, phase: 0 }, { radius: 650, phase: 1.2 }, 0, params(), true)

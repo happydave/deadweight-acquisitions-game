@@ -61,6 +61,11 @@ export interface ManeuverStep {
   rcsDraw: number
   burning: boolean     // main-thruster plume on (departure/brake) — drives exhaust/underThrust
   arrived: boolean     // reached the state's arrival tolerance → Ship fires its onArrive
+  // Intended hull facing (radians, 0 = +x): prograde on clearance/departure/coast/terminal,
+  // retrograde (travel + π) on flip/brake so the hull turns around before braking and the
+  // rear main plume points along travel. The Ship rotates toward this at a bounded RCS rate.
+  headingTarget: number
+  rotating: boolean    // true during the flip — drives RCS-puff particles (RCS-powered turn)
 }
 
 /** Brake distance from a given closing speed: v² / (2·a) — the WI 751 kinematics. */
@@ -185,10 +190,14 @@ export function advanceManeuver(
       break
     }
     case 'coast': {
-      // Ballistic cruise — no thruster fuel. Re-evaluate the brake point each frame.
+      // Ballistic cruise — no thruster fuel. Re-evaluate the brake point each frame. The
+      // flip is entered a flip's worth of coasting distance *before* the brake point, since
+      // the hull keeps cruising while it turns around — otherwise the flip eats the braking
+      // distance and the brake burn is vanishingly short (WI 770 follow-up).
       speed = params.cruiseSpeed
       next = closeStep(current, targetNow, speed, params, dt)
-      if (remaining <= brakeDistance(speed, params.thrustAccel)) { phase = 'flip'; timer = params.flipSeconds }
+      const flipLead = params.cruiseSpeed * params.flipSeconds
+      if (remaining <= brakeDistance(speed, params.thrustAccel) + flipLead) { phase = 'flip'; timer = params.flipSeconds }
       break
     }
     case 'flip': {
@@ -218,6 +227,13 @@ export function advanceManeuver(
     }
   }
 
+  // Intended facing: retrograde while flipping/braking (nose points back along travel),
+  // prograde otherwise. Based on the direction to the target, not the frame delta, so it
+  // stays stable at low speed.
+  const travelAngle = Math.atan2(there.y - here.y, there.x - here.x)
+  const retro = phase === 'flip' || phase === 'brake'
+  const headingTarget = retro ? travelAngle + Math.PI : travelAngle
+
   return {
     state: {
       ...state,
@@ -233,5 +249,7 @@ export function advanceManeuver(
     rcsDraw,
     burning,
     arrived,
+    headingTarget,
+    rotating: phase === 'flip',
   }
 }
