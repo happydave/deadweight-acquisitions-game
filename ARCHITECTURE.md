@@ -495,7 +495,15 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
   `world/motionInvariants.ts`, pure/tested): because the planet is at the world origin
   and every visible entity orbits, a visible ship/miner/full-tethered-net whose position
   is unchanged across a fixed sample interval is frozen — the standing guard for WI 620
-  Findings 1 & 2. All Phase 4–6 economy/industry/motion logic lives in pure, unit-tested `world/`
+  Findings 1 & 2. The sweep also runs **phase-legality** (WI 753,
+  `checkManeuverPhase` in `world/motionInvariants.ts`, pure/tested): a soft-freeze the
+  position check can miss — a tasked transfer held in one burn-coast-burn phase longer than
+  a generous cap (60s; the longest legit phase is a full playfield coast ≈28s) has stalled.
+  Headless coverage in `world/maneuverAgreement.test.ts` (WI 753) asserts convergence on
+  static/moving/inner-orbit targets and that the executed trip agrees with the WI 751
+  estimate within stated tolerances — the estimator measures **conservative** (executed
+  trips arrive faster and burn ~73–82% of the planned thruster), a safe upper bound for the
+  WI 622 dispatcher. All Phase 4–7 economy/industry/motion logic lives in pure, unit-tested `world/`
   modules (`market`, `infrastructure`, `marketEvents`, `history`, `economyInvariants`,
   `composition`, `processing`, `industryInvariants`). Invariant warnings are also
   recorded (deduped) in the `invariantLog` store, with HUD **Copy / Clear** buttons

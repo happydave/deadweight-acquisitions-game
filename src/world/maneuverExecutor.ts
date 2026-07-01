@@ -44,6 +44,8 @@ export interface ManeuverState {
   phase: ManeuverPhase
   speed: number       // current scalar closing-speed cap along the travel
   timer: number       // remaining seconds in a timed phase (clearance/flip)
+  timeInPhase: number // seconds held in the current phase (reset on phase change) — feeds
+  //                     the phase-legality invariant (a transit must not stall in a phase)
   // Bookkeeping for the debug overlay's estimate-vs-actual readout:
   plannedEta: number
   plannedThruster: number
@@ -128,6 +130,7 @@ export function beginManeuver(
     phase,
     speed,
     timer,
+    timeInPhase: 0,
     plannedEta: plan.eta,
     plannedThruster: plan.thrusterFuel,
     plannedRcs: plan.rcs,
@@ -240,6 +243,7 @@ export function advanceManeuver(
       phase,
       speed,
       timer,
+      timeInPhase: phase === state.phase ? state.timeInPhase + dt : 0,
       thrusterBurned: state.thrusterBurned + thrusterDraw,
       rcsBurned: state.rcsBurned + rcsDraw,
       elapsed: state.elapsed + dt,

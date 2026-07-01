@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { checkMotion, type MotionEntity, type Point } from './motionInvariants'
+import { checkMotion, checkManeuverPhase, type MotionEntity, type Point, type ManeuverPhaseEntity } from './motionInvariants'
 
 const prevOf = (entries: [string, Point][]): Map<string, Point> => new Map(entries)
 
@@ -37,6 +37,31 @@ describe('checkMotion', () => {
       { id: 'b', kind: 'miner', x: 80, y: 5 }, // moved
     ]
     const v = checkMotion(ents, prev, 1)
+    expect(v).toHaveLength(1)
+    expect(v[0]).toContain('a')
+  })
+})
+
+describe('checkManeuverPhase (WI 753 phase-legality)', () => {
+  it('flags a ship held in a phase longer than the cap', () => {
+    const ships: ManeuverPhaseEntity[] = [{ id: 's1', phase: 'brake', timeInPhase: 75 }]
+    const v = checkManeuverPhase(ships, 60)
+    expect(v).toHaveLength(1)
+    expect(v[0]).toContain('s1')
+    expect(v[0]).toContain('brake')
+  })
+
+  it('passes a slow-but-legal phase under the cap (no false positive)', () => {
+    const ships: ManeuverPhaseEntity[] = [{ id: 's1', phase: 'coast', timeInPhase: 28 }]
+    expect(checkManeuverPhase(ships, 60)).toHaveLength(0)
+  })
+
+  it('reports each stalled ship independently', () => {
+    const ships: ManeuverPhaseEntity[] = [
+      { id: 'a', phase: 'flip', timeInPhase: 90 }, // stalled
+      { id: 'b', phase: 'coast', timeInPhase: 10 }, // fine
+    ]
+    const v = checkManeuverPhase(ships, 60)
     expect(v).toHaveLength(1)
     expect(v[0]).toContain('a')
   })

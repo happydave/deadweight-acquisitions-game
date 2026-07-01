@@ -493,6 +493,16 @@ export class Ship extends Phaser.GameObjects.Sprite {
     return `${e.phase} eta${e.plannedEta.toFixed(1)} th${e.thrusterBurned.toFixed(0)}/${e.plannedThruster.toFixed(0)} rc${e.rcsBurned.toFixed(0)}/${e.plannedRcs.toFixed(0)}`
   }
 
+  /**
+   * Current maneuver phase + time-in-phase for the phase-legality invariant sweep (WI 753),
+   * or null when not on a phased transfer. Read-only; no transient state is persisted.
+   */
+  maneuverPhaseInfo(): { phase: string; timeInPhase: number } | null {
+    const e = this.executor
+    if (e === null) return null
+    return { phase: e.phase, timeInPhase: e.timeInPhase }
+  }
+
   /** Advances the hull along its orbit at the Keplerian rate (coast — no thrust). */
   private coastOnOrbit(dt: number): void {
     this.applyElements(advanceOrbit({ radius: this.orbitalRadius, phase: this.orbitalAngle }, ORBITAL_K, dt))

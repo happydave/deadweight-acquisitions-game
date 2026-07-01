@@ -1,6 +1,6 @@
 {
   "name": "deadweight-acquisitions",
-  "version": "0.3.69",
+  "version": "0.3.70",
   "type": "module",
   "scripts": {
     "dev": "vite",

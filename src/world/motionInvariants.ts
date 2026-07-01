@@ -39,3 +39,33 @@ export function checkMotion(
   }
   return v
 }
+
+/** A ship's current burn-coast-burn maneuver phase and how long it has held it. */
+export interface ManeuverPhaseEntity {
+  readonly id: string
+  readonly phase: string
+  readonly timeInPhase: number // seconds held in the current phase
+}
+
+/**
+ * Phase-legality invariant (WI 753): the no-frozen guard extended to the maneuver machine.
+ * Every burn-coast-burn phase must exit within a bounded time — a transit that sits in one
+ * phase longer than `maxSeconds` has stalled (a soft-freeze the position-based `checkMotion`
+ * can miss, since a stalled ship may still drift on its orbit). Detects and reports; never
+ * mutates or throws. `maxSeconds` is a generous cap above the longest legitimate phase (a
+ * full coast across the playfield), so a slow-but-legal transfer is not flagged.
+ */
+export function checkManeuverPhase(
+  ships: readonly ManeuverPhaseEntity[],
+  maxSeconds: number,
+): string[] {
+  const v: string[] = []
+  for (const s of ships) {
+    if (s.timeInPhase > maxSeconds) {
+      // Message is stable (references the cap, not the live elapsed) so the F9 sweep's
+      // dedup-by-message does not re-fire a notification every frame while stalled.
+      v.push(`ship ${s.id} stalled in maneuver phase '${s.phase}' (> ${maxSeconds}s)`)
+    }
+  }
+  return v
+}

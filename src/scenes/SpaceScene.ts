@@ -103,7 +103,7 @@ import { pushBounded } from '../world/history'
 import { priceHistory, type PriceSample } from '../state/metricsStore'
 import { checkEconomy } from '../world/economyInvariants'
 import { checkIndustry } from '../world/industryInvariants'
-import { checkMotion, type MotionEntity } from '../world/motionInvariants'
+import { checkMotion, checkManeuverPhase, type MotionEntity, type ManeuverPhaseEntity } from '../world/motionInvariants'
 import { logInvariant } from '../state/invariantStore'
 import { separate, PROCESSING_RATE } from '../world/processing'
 import { oreSilo } from '../state/oreSiloStore'
@@ -141,6 +141,10 @@ const SHIP_FLYBY_MAX_SCALE = 1.5
 // this (game seconds); flag any that moved less than the epsilon since their prior sample.
 const MOTION_SAMPLE_INTERVAL = 1.0
 const MOTION_EPSILON = 1 // px; far below the slowest entity's per-interval orbital travel
+// Max seconds any single burn-coast-burn phase may legitimately last (WI 753). The longest
+// legit phase is a full coast across the playfield (~2×2550px ÷ 180px/s ≈ 28s); 60s is a
+// generous cap so a slow-but-legal transfer never false-positives, but a true stall trips it.
+const MANEUVER_PHASE_MAX_SECONDS = 60
 // Auto-follow camera smoothing (0..1): gentle glide to the followed entity, not an instant snap.
 const FOLLOW_LERP = 0.12
 
@@ -1401,6 +1405,16 @@ export class SpaceScene extends Phaser.Scene {
       for (const e of moving) this.motionSamples.set(e.id, { x: e.x, y: e.y })
       this.lastMotionSampleClock = this.gameClock
     }
+
+    // Phase-legality (WI 753): a tasked transfer must not stall forever in one maneuver
+    // phase — a soft-freeze the position-based check above can miss (a stalled ship may
+    // still drift on its orbit). Detect-and-report only.
+    const phased: ManeuverPhaseEntity[] = []
+    for (const s of this.ships) {
+      const mp = s.maneuverPhaseInfo()
+      if (mp !== null) phased.push({ id: s.id, phase: mp.phase, timeInPhase: mp.timeInPhase })
+    }
+    for (const msg of checkManeuverPhase(phased, MANEUVER_PHASE_MAX_SECONDS)) warn(msg)
 
     // 7: owned-dock occupancy consistent with ships.
     for (let i = 0; i < this.slotOccupants.length; i++) {
