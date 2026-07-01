@@ -9,12 +9,20 @@ import {
   toCartesian,
   fromCartesian,
   hasArrived,
+  keplerianRate,
 } from '../world/movement'
+import {
+  beginManeuver,
+  advanceManeuver,
+  type ManeuverState,
+  type ExecutorParams,
+} from '../world/maneuverExecutor'
 import type { Base } from './Base'
 import type { Asteroid } from './Asteroid'
 import type { AutoMiner } from './AutoMiner'
 import { makeDefaultLoadout, type AttachmentPoint } from '../state/attachmentTypes'
 import { MINER_DEPLOY_PROXIMITY } from './AutoMiner'
+import { PLANET_RADIUS } from './Planet'
 
 export const SHIP_TEXTURE_KEY = 'ship'
 // Generated atlas (asset-harness). When loaded, the hauler renders from this instead of the
@@ -53,6 +61,13 @@ export const UPGRADE_HANGAR_DURATION = 6  // seconds; halved by pressurization
 export const HAULER_FUEL_MAX = 300
 export const HAULER_FUEL_DRAIN_PER_SEC = 3
 export const HAULER_FUEL_EMERGENCY_RESERVE = 100
+// Burn-coast-burn maneuver tuning (WI 752). THRUST_ACCEL is the WI 751 burn
+// characterization the executor and estimator share (SHIP_SPEED / ACCEL = burn time ≈ 3s).
+export const HAULER_THRUST_ACCEL = 60          // world units/sec²
+export const HAULER_CLEARANCE_SECONDS = 0.5    // RCS station-clearance before departure
+export const HAULER_FLIP_SECONDS = 0.4         // RCS reorient before braking
+export const MANEUVER_TERMINAL_CAPTURE = 45    // distance at which brake hands to the slew
+export const MANEUVER_FLOOR_MARGIN = 60        // transfer min-radius = planet radius + margin
 export const HAULER_BATTERY_MAX = 100
 export const HAULER_BATTERY_CHARGE_RATE = 0.5
 export const HAULER_RCS_MAX = 100
@@ -179,6 +194,12 @@ export class Ship extends Phaser.GameObjects.Sprite {
   // True on frames where the hull is actively burning (commanded motion exceeds a pure
   // coast). Drives fuel/battery draw and the exhaust plume; a coasting transfer is false.
   private underThrust = false
+  // Burn-coast-burn maneuver state for a tasked transfer (WI 752). Transient — never
+  // persisted; re-created (re-planned) on load and whenever a new tasked transit begins.
+  private executor: ManeuverState | null = null
+  // Whether the ship was in a tasked transit last frame — gates the executor's `parked`
+  // flag (a fresh order clears its body; an in-flight resume skips straight to coast).
+  private prevTaskedTransit = false
 
   constructor(
     scene: Phaser.Scene,
@@ -277,19 +298,30 @@ export class Ship extends Phaser.GameObjects.Sprite {
     this.orbitalAngle = here.phase
     this.underThrust = false // set true only by an actively-burning steer this frame
 
+    // Drop any maneuver plan when not on a tasked transfer, so a new order re-plans fresh
+    // (and the fuel-dry / retask paths below never resume a stale phase).
+    if (!this.inTaskedTransit()) this.executor = null
+
     if (this.inTransit() && this.thrusterFuel <= 0) {
       this.thrusterFuel = HAULER_FUEL_EMERGENCY_RESERVE
       this.shipState = 'coasting'
+      this.executor = null
       this.pushToStore()
       this.emit('fuel-dry')
+      this.prevTaskedTransit = false
       return
     }
+
+    // The five tasked transit states fly the burn-coast-burn phase machine (WI 752); manual
+    // `moving` keeps the Phase 6 slew (design: manual move-to unchanged). `executorFrame`
+    // marks that fuel/battery were already drawn per-phase, so the generic tail is skipped.
+    let executorFrame = false
     switch (this.shipState) {
       case 'moving':
         this.steerTowardTarget(dt, ARRIVAL_RADIUS, () => this.arriveIdle())
         break
       case 'traveling-to-base':
-        this.steerTowardTarget(dt, ARRIVAL_RADIUS, () => this.beginUnloading())
+        executorFrame = this.stepManeuver(dt, ARRIVAL_RADIUS, () => this.beginUnloading())
         break
       case 'unloading':
         this.updateUnloading(dt)
@@ -297,7 +329,7 @@ export class Ship extends Phaser.GameObjects.Sprite {
       case 'traveling-to-asteroid':
         // SpaceScene updates this.target each frame to the asteroid's current position.
         // On arrival, SpaceScene detects the deploying-miner state and calls performDeploy.
-        this.steerTowardTarget(dt, MINER_DEPLOY_PROXIMITY, () => {
+        executorFrame = this.stepManeuver(dt, MINER_DEPLOY_PROXIMITY, () => {
           this.shipState = this.isScanJob ? 'scanning' : 'deploying-miner'
           this.pushToStore()
         })
@@ -305,7 +337,7 @@ export class Ship extends Phaser.GameObjects.Sprite {
       case 'responding-to-beacon':
         // SpaceScene updates this.target each frame to the miner's current position.
         // On arrival, transitions to loading-miner; SpaceScene detects and calls performRecovery.
-        this.steerTowardTarget(dt, MINER_DEPLOY_PROXIMITY, () => {
+        executorFrame = this.stepManeuver(dt, MINER_DEPLOY_PROXIMITY, () => {
           this.shipState = 'loading-miner'
           this.pushToStore()
         })
@@ -315,7 +347,7 @@ export class Ship extends Phaser.GameObjects.Sprite {
         this.updateHangarService(dt)
         break
       case 'traveling-to-hangar':
-        this.steerTowardTarget(dt, ARRIVAL_RADIUS, () => {
+        executorFrame = this.stepManeuver(dt, ARRIVAL_RADIUS, () => {
           this.shipState = 'entering-hangar'
           this.pushToStore()
         })
@@ -323,7 +355,7 @@ export class Ship extends Phaser.GameObjects.Sprite {
       case 'fetching-station-miner':
         // SpaceScene detects proximity to base and calls handleFetchStationMinerArrival.
         // This steer handles movement; the callback is a safe fallback that should not fire.
-        this.steerTowardTarget(dt, ARRIVAL_RADIUS, () => this.arriveIdle())
+        executorFrame = this.stepManeuver(dt, ARRIVAL_RADIUS, () => this.arriveIdle())
         break
       case 'entering-hangar':
       case 'deploying-miner':
@@ -347,12 +379,97 @@ export class Ship extends Phaser.GameObjects.Sprite {
         break
     }
 
-    // Fuel/battery draw only while actually burning (set by steerTowardTarget). A coasting
-    // transfer, an idle drift, or RCS-only maneuvering consumes no thruster fuel.
-    if (this.underThrust) {
+    // Generic thruster/battery draw for the manual `moving` slew only (set by
+    // steerTowardTarget). Phased transfers already drew per-phase inside stepManeuver.
+    if (!executorFrame && this.underThrust) {
       this.thrusterFuel = Math.max(0, this.thrusterFuel - HAULER_FUEL_DRAIN_PER_SEC * dt)
       this.battery = Math.min(HAULER_BATTERY_MAX, this.battery + HAULER_BATTERY_CHARGE_RATE * dt)
     }
+
+    this.prevTaskedTransit = this.inTaskedTransit()
+  }
+
+  /** The five tasked transit states that fly the burn-coast-burn phase machine (WI 752). */
+  private inTaskedTransit(): boolean {
+    return (
+      this.shipState === 'traveling-to-asteroid' ||
+      this.shipState === 'traveling-to-base' ||
+      this.shipState === 'responding-to-beacon' ||
+      this.shipState === 'traveling-to-hangar' ||
+      this.shipState === 'fetching-station-miner'
+    )
+  }
+
+  /** Performance envelope + tuning for the maneuver executor, per tasked transit. */
+  private execParams(arrivalRadius: number): ExecutorParams {
+    return {
+      cruiseSpeed: SHIP_SPEED,
+      thrustAccel: HAULER_THRUST_ACCEL,
+      thrusterDrainPerSec: HAULER_FUEL_DRAIN_PER_SEC,
+      rcsDrainPerSec: HAULER_RCS_DRAIN_MANEUVER,
+      clearanceSeconds: HAULER_CLEARANCE_SECONDS,
+      flipSeconds: HAULER_FLIP_SECONDS,
+      terminalCaptureRadius: Math.max(MANEUVER_TERMINAL_CAPTURE, arrivalRadius * 1.5),
+      arrivalTolerance: arrivalRadius,
+      speedMultiplier: this.speedMultiplier,
+      floor: PLANET_RADIUS + MANEUVER_FLOOR_MARGIN,
+      k: ORBITAL_K,
+    }
+  }
+
+  /**
+   * One burn-coast-burn frame toward `this.target` (a live cartesian point the scene keeps
+   * tracking). Lazily plans the maneuver from current conditions, advances the phase, draws
+   * thruster/RCS per phase, faces the hull along travel, and fires `onArrive` at the state's
+   * arrival tolerance. Returns true (an executor frame) so the caller skips generic drain.
+   */
+  private stepManeuver(dt: number, arrivalRadius: number, onArrive: () => void): boolean {
+    if (this.target === null) {
+      this.executor = null
+      this.shipState = 'idle'
+      this.pushToStore()
+      return true
+    }
+    const current: OrbitalElements = { radius: this.orbitalRadius, phase: this.orbitalAngle }
+    const targetNow = fromCartesian(this.target.x, this.target.y)
+    const params = this.execParams(arrivalRadius)
+    if (this.executor === null) {
+      const rate = keplerianRate(targetNow.radius, ORBITAL_K)
+      this.executor = beginManeuver(current, targetNow, rate, params, !this.prevTaskedTransit)
+    }
+    const step = advanceManeuver(this.executor, current, targetNow, params, dt)
+    this.executor = step.state
+    this.thrusterFuel = Math.max(0, this.thrusterFuel - step.thrusterDraw)
+    this.rcsFuel = Math.max(0, this.rcsFuel - step.rcsDraw)
+    this.underThrust = step.burning
+    if (step.burning) {
+      this.battery = Math.min(HAULER_BATTERY_MAX, this.battery + HAULER_BATTERY_CHARGE_RATE * dt)
+    }
+    this.applyElements(step.next)
+    if (step.arrived) {
+      this.executor = null
+      onArrive()
+    }
+    return true
+  }
+
+  /**
+   * Marks a ship restored mid-transit so its first frame resumes the maneuver in-flight
+   * (skips body clearance) rather than re-planning from a parked start. Called by the load
+   * path (WI 752 re-plan-on-load); no schema field is persisted.
+   */
+  markManeuverResumed(): void {
+    this.prevTaskedTransit = true
+  }
+
+  /**
+   * Debug-overlay readout (WI 752, review Finding 4): the selected ship's current maneuver
+   * phase and planned-vs-actual burn, or null when not on a phased transfer.
+   */
+  maneuverDebug(): string | null {
+    const e = this.executor
+    if (e === null) return null
+    return `${e.phase} eta${e.plannedEta.toFixed(1)} th${e.thrusterBurned.toFixed(0)}/${e.plannedThruster.toFixed(0)} rc${e.rcsBurned.toFixed(0)}/${e.plannedRcs.toFixed(0)}`
   }
 
   /** Advances the hull along its orbit at the Keplerian rate (coast — no thrust). */

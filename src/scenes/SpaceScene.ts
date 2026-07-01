@@ -440,6 +440,10 @@ export class SpaceScene extends Phaser.Scene {
       ship.heading = snap.heading
       ship.shipState = snap.shipState
       ship.target = snap.target
+      // Re-plan-on-load (WI 752): a ship restored mid-transit resumes its maneuver in-flight
+      // (skips body clearance) rather than re-planning from a parked start. Harmless for
+      // non-transit ships (the flag is recomputed each steering frame).
+      ship.markManeuverResumed()
       ship.cargoContents = { ...snap.cargoContents }
       ship.unloadTimer = snap.unloadTimer
       ship.attachUnloadTimer = snap.attachUnloadTimer
@@ -1446,8 +1450,11 @@ export class SpaceScene extends Phaser.Scene {
     for (const ship of this.ships) {
       const dock = ship.dockSlotIndex !== null ? ` d${ship.dockSlotIndex}${ship.dockIsPublic ? 'P' : ''}` : ''
       const hangar = ship.hangarSlotIndex !== null ? ` h${ship.hangarSlotIndex}` : ''
+      // Selected ship also shows its maneuver phase + planned-vs-actual burn (WI 752,
+      // review Finding 4): phase, planned ETA, thruster burned/planned, RCS burned/planned.
+      const maneuver = ship.isSelected ? ship.maneuverDebug() : null
       label(`s:${ship.id}`, ship.x, ship.y - 16,
-        `${ship.shipState}${dock}${hangar}\nf${Math.round(ship.thrusterFuel)} r${Math.round(ship.rcsFuel)} b${Math.round(ship.battery)}`,
+        `${ship.shipState}${dock}${hangar}\nf${Math.round(ship.thrusterFuel)} r${Math.round(ship.rcsFuel)} b${Math.round(ship.battery)}${maneuver ? `\n${maneuver}` : ''}`,
         '#88ddff')
     }
     for (const miner of this.autoMiners) {

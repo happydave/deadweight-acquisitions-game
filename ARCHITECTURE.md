@@ -86,16 +86,28 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
   physics body — WI 625)
   - **Motion (orbital, on-rails):** authoritative `orbitalRadius`/`orbitalAngle`
     (persisted, save v29; re-synced from `(x,y)` each frame so scene-parented states stay
-    consistent). `updateSteering` dispatches per state: transit → `steerTowardTarget`
-    (lead-intercept toward where the moving target will be, with radius/phase advanced by
-    the same fraction of their gaps — one smooth arc; the shared `world/movement` helpers
-    do the math); `coasting`/unkept-`idle` → `coastOnOrbit` (Keplerian drift, so an idle
-    hull never freezes at a fixed point — WI 620 Finding 1); maneuver states → RCS drain
-    only (the scene positions the hull). Heading is derived from per-frame travel. An
-    `underThrust` gate (commanded motion beyond a pure coast) drives fuel/battery draw, the
-    exhaust plume, and the fly-by/slowdown (`isThrusting()`); a coast burns nothing and
-    shows no plume. The scene's station-keep sets `stationKept` so near-base idlers park
-    instead of coasting.
+    consistent). `updateSteering` dispatches per state: the five **tasked** transit states
+    (`traveling-to-asteroid`/`-to-base`/`-to-hangar`, `responding-to-beacon`,
+    `fetching-station-miner`) → `stepManeuver` (the WI 752 **burn-coast-burn phase machine**,
+    below); manual `moving` → `steerTowardTarget` (the Phase 6 lead-intercept slew, kept
+    unchanged by design); `coasting`/unkept-`idle` → `coastOnOrbit` (Keplerian drift, so an
+    idle hull never freezes at a fixed point — WI 620 Finding 1); the non-transit maneuver
+    states → RCS drain only (the scene positions the hull). Heading is derived from per-frame
+    travel. An `underThrust` gate (true only during the departure/brake burns for a phased
+    transfer) drives the exhaust plume and battery charge; the fly-by/slowdown gate
+    (`isThrusting()`) stays on `inTransit()` for the whole trip. The scene's station-keep
+    sets `stationKept` so near-base idlers park instead of coasting.
+  - **Burn-coast-burn executor (WI 752):** a tasked transfer flies
+    clearance (RCS) → departure burn (main) → coast (ballistic, no thruster) → flip (RCS) →
+    brake burn (main) → terminal slew (RCS, the reused Phase 6 convergence guarantee),
+    driven by the pure `world/maneuverExecutor`. `stepManeuver` lazily plans from current
+    conditions (`beginManeuver`) — so a fresh order clears its body while an in-flight
+    **re-plan on load** (`markManeuverResumed`, no schema bump) skips straight to coast —
+    then advances one phase/frame (`advanceManeuver`), drawing **thruster only on the two
+    burns and RCS on clearance/flip/terminal** (coast is free). The brake point is
+    re-evaluated each frame vs. the target's current elements; `MIN_BRAKE_SPEED` + a
+    distance-based terminal handoff guarantee no phase can freeze the hull. `maneuverDebug()`
+    surfaces the phase + planned-vs-actual burn in the F9 overlay for the selected ship.
   - Inputs: per-frame `update(dt)` call from SpaceScene, state mutations from SpaceScene methods
   - Outputs: `selectedShip` store via `pushToStore()`; emits `'begin-unloading'`, `'unload-complete'` events
   - State machine: `idle` → `traveling-to-asteroid` → `deploying-miner` → `waiting-at-asteroid` → `collecting-nets` → `traveling-to-base` → `unloading` → `idle`; also `responding-to-beacon` → `loading-miner`; `resupplying-miner`
@@ -281,6 +293,18 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     change** — the executor that consumes the plan is WI 752. `thrustAccel` is the burn
     characterization this estimator introduces (the runtime has no acceleration today);
     WI 752 must burn by the same model.
+
+- **maneuverExecutor** `/src/world/maneuverExecutor.ts` (pure/tested, WI 752)
+  - The stateful per-frame consumer of the WI 751 planner — the burn-coast-burn phase
+    machine that `Ship.stepManeuver` drives for tasked transfers. `beginManeuver` selects
+    the initial phase from current conditions (parked-far → clearance; in-flight-far →
+    coast; within brake distance → brake; within capture radius → terminal), capturing the
+    plan's ETA/fuel for the overlay. `advanceManeuver` steps one phase/frame, returning the
+    next elements, the per-phase fuel draws (thruster on departure/brake, RCS on
+    clearance/flip/terminal, nothing on coast), a `burning` plume flag, and an `arrived`
+    flag. Cruise motion reuses `leadInterceptStep` with a phase-controlled speed cap, so the
+    trajectory still converges on a moving target (terminal slew) while the phases supply the
+    honest fuel/time cost — "cinematic-but-honest". Pure/Phaser-free; no second motion law.
 
 - **Hud** `/src/ui/Hud.svelte`
   - Reads: `baseState`, `fleetSummary`, `autoMinerSummary`, `activeBeacons`, `attachNotifications`
