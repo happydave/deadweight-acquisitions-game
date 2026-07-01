@@ -78,6 +78,7 @@ import { commandQueue, type GameCommand } from '../state/commandStore'
 import { selectedAsteroid, selectedShip } from '../state/shipStore'
 import { basePanelOpen, stationUsage } from '../state/baseStore'
 import { fleetSummary } from '../state/fleetStore'
+import { Fleet, DEFAULT_OWNER } from '../state/fleet'
 import { designationQueue, type MiningDesignation } from '../state/designationStore'
 import {
   activeBeacons,
@@ -171,6 +172,9 @@ export class SpaceScene extends Phaser.Scene {
   private ships: Ship[] = []
   private autoMiners: AutoMiner[] = []
   private autoMinerMap: Map<string, AutoMiner> = new Map()
+  // Authoritative keyed registry of owned ships + miners (WI 754); the Dispatcher (WI 755+)
+  // will operate over it. Populated in parallel with the arrays above; not yet consumed.
+  private fleet = new Fleet<Ship, AutoMiner>()
   private cargoNets: CargoNet[] = []
   private cargoNetMap: Map<string, CargoNet> = new Map()
   private shipMinerRecoveryTargets: Map<string, string> = new Map()
@@ -349,6 +353,7 @@ export class SpaceScene extends Phaser.Scene {
     // Restore AutoMiners
     for (const snap of save.autoMiners) {
       const miner = new AutoMiner(this, snap.id)
+      miner.owner = snap.owner ?? DEFAULT_OWNER
       miner.state = snap.state
       miner.condition = snap.condition ?? 1
       miner.battery = snap.battery ?? MINER_BATTERY_MAX
@@ -382,6 +387,7 @@ export class SpaceScene extends Phaser.Scene {
 
       this.autoMiners.push(miner)
       this.autoMinerMap.set(miner.id, miner)
+      this.fleet.registerMiner(miner)
       this.attachMinerEvents(miner)
     }
 
@@ -439,6 +445,7 @@ export class SpaceScene extends Phaser.Scene {
         this.base,
         snap.id,
       )
+      ship.owner = snap.owner ?? DEFAULT_OWNER
       ship.orbitalRadius = snap.orbitalRadius
       ship.orbitalAngle = snap.orbitalAngle
       ship.heading = snap.heading
@@ -488,6 +495,7 @@ export class SpaceScene extends Phaser.Scene {
 
       this.ships.push(ship)
       this.base.registerShip(ship.id)
+      this.fleet.registerShip(ship)
       this.attachShipEvents(ship)
     }
 
@@ -591,7 +599,7 @@ export class SpaceScene extends Phaser.Scene {
 
   private buildSaveState(): SaveState {
     return {
-      schemaVersion: 29,
+      schemaVersion: 30,
       worldSeed: gameState.worldSeed,
       gameClock: this.gameClock,
       base: {
@@ -635,6 +643,7 @@ export class SpaceScene extends Phaser.Scene {
       })),
       ships: this.ships.map(s => ({
         id: s.id,
+        owner: s.owner,
         name: s.shipName,
         x: s.x,
         y: s.y,
@@ -663,6 +672,7 @@ export class SpaceScene extends Phaser.Scene {
       })),
       autoMiners: this.autoMiners.map(m => ({
         id: m.id,
+        owner: m.owner,
         state: m.state,
         condition: m.condition,
         asteroidId: m.asteroidId,
@@ -926,6 +936,7 @@ export class SpaceScene extends Phaser.Scene {
     const miner = new AutoMiner(this)
     this.autoMiners.push(miner)
     this.autoMinerMap.set(miner.id, miner)
+    this.fleet.registerMiner(miner)
     this.attachMinerEvents(miner)
     const mediumSlot = ship.attachmentPoints.find(ap => ap.size === 'medium' && ap.payload === null)
     if (mediumSlot) {
@@ -934,6 +945,7 @@ export class SpaceScene extends Phaser.Scene {
 
     this.ships.push(ship)
     this.base.registerShip(ship.id)
+    this.fleet.registerShip(ship)
     this.attachShipEvents(ship)
   }
 
@@ -2207,6 +2219,7 @@ export class SpaceScene extends Phaser.Scene {
       // healthy miner could still attach here.
       this.autoMiners = this.autoMiners.filter(m => m.id !== miner.id)
       this.autoMinerMap.delete(miner.id)
+      this.fleet.deregisterMiner(miner.id)
       miner.destroy()
       ship.shipState = 'traveling-to-base'
       ship.target = { x: this.base.x, y: this.base.y }
@@ -2364,6 +2377,7 @@ export class SpaceScene extends Phaser.Scene {
     const ship = new Ship(this, spawnX, spawnY, name, { x: this.base.x, y: this.base.y }, this.base)
     this.ships.push(ship)
     this.base.registerShip(ship.id)
+    this.fleet.registerShip(ship)
     this.attachShipEvents(ship)
   }
 
@@ -2377,6 +2391,7 @@ export class SpaceScene extends Phaser.Scene {
     miner.setVisible(false)
     this.autoMiners.push(miner)
     this.autoMinerMap.set(miner.id, miner)
+    this.fleet.registerMiner(miner)
     this.attachMinerEvents(miner)
     this.base.storeAutoMiner(miner.id)
   }

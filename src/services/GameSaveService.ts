@@ -5,6 +5,7 @@ import { BASE_STORAGE_CAPACITY, ORE_SILO_CAPACITY } from '../entities/Base'
 import { pureComposition } from '../world/composition'
 import type { ResourceType } from '../world/worldConfig'
 import { MINER_BATTERY_MAX } from '../entities/AutoMiner'
+import { withOwnerDefault } from '../state/fleet'
 
 const SAVE_KEY = 'dwa-save'
 
@@ -391,6 +392,17 @@ function migrate(raw: SaveState): SaveState | null {
       } as unknown as SaveState
       // falls through
     case 29:
+      // v29 → v30: Fleet ownership (WI 754). Add owner=<default> to every ship and miner;
+      // single-player default until multiplayer. The one new persisted field. The
+      // per-record transform is `withOwnerDefault` (Phaser-free, unit-tested in fleet.test).
+      raw = {
+        ...raw,
+        schemaVersion: 30,
+        ships: (raw.ships as unknown as Array<Record<string, unknown>>).map(withOwnerDefault),
+        autoMiners: (raw.autoMiners as unknown as Array<Record<string, unknown>>).map(withOwnerDefault),
+      } as unknown as SaveState
+      // falls through
+    case 30:
       return raw
     default:
       console.warn(`GameSaveService: unrecognized schema version ${raw.schemaVersion}, discarding save`)

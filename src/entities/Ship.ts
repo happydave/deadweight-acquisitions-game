@@ -23,6 +23,7 @@ import type { AutoMiner } from './AutoMiner'
 import { makeDefaultLoadout, type AttachmentPoint } from '../state/attachmentTypes'
 import { MINER_DEPLOY_PROXIMITY } from './AutoMiner'
 import { PLANET_RADIUS } from './Planet'
+import { DEFAULT_OWNER } from '../state/fleet'
 
 export const SHIP_TEXTURE_KEY = 'ship'
 // Generated atlas (asset-harness). When loaded, the hauler renders from this instead of the
@@ -144,6 +145,7 @@ const THRUST_EPSILON = 0.5
 
 export class Ship extends Phaser.GameObjects.Sprite {
   readonly id: string
+  owner: string = DEFAULT_OWNER // Fleet ownership (WI 754); single-player default until MP
   readonly shipName: string
   cargoCapacity: number
   cargoUpgradeLevel: number

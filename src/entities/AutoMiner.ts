@@ -5,6 +5,7 @@ import type { ResourceType } from '../world/worldConfig'
 import type { Composition } from '../world/composition'
 import type { Asteroid } from './Asteroid'
 import { CargoNet } from './CargoNet'
+import { DEFAULT_OWNER } from '../state/fleet'
 
 export type AutoMinerState =
   | 'in-transit'
@@ -104,6 +105,7 @@ export function generateAutoMinerTexture(scene: Phaser.Scene): void {
 
 export class AutoMiner extends Phaser.GameObjects.Image {
   readonly id: string
+  owner: string = DEFAULT_OWNER // Fleet ownership (WI 754); single-player default until MP
   state: AutoMinerState
   condition: number
   asteroidId: string | null

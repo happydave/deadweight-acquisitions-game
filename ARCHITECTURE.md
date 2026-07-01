@@ -85,7 +85,7 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
 - **Ship** `/src/entities/Ship.ts` — `Phaser.GameObjects.Sprite` (orbital navigator; no
   physics body — WI 625)
   - **Motion (orbital, on-rails):** authoritative `orbitalRadius`/`orbitalAngle`
-    (persisted, save v29; re-synced from `(x,y)` each frame so scene-parented states stay
+    (persisted, save v30; re-synced from `(x,y)` each frame so scene-parented states stay
     consistent). `updateSteering` dispatches per state: the five **tasked** transit states
     (`traveling-to-asteroid`/`-to-base`/`-to-hangar`, `responding-to-beacon`,
     `fetching-station-miner`) → `stepManeuver` (the WI 752 **burn-coast-burn phase machine**,
@@ -211,6 +211,16 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
 - **gameState** `/src/state/gameState.ts`
   - Type definitions only: `SaveState`, `ShipSnapshot`, `AutoMinerSnapshot`, `CargoNetSnapshot`, `AsteroidSnapshot`, `BaseSnapshot`
   - Not a Svelte store — holds the initial/default plain object for save state construction
+
+- **fleet** `/src/state/fleet.ts` (pure/tested, WI 754)
+  - `Fleet<S, M>`: the authoritative keyed registry of an owner's ships and miners
+    (register/deregister/get/all/`shipsOf(owner)`/`minersOf(owner)`/counts). Generic over
+    `{ id, owner }` so it is Phaser-free and unit-testable; the scene holds a
+    `Fleet<Ship, AutoMiner>` and registers at every ship/miner spawn/purchase/load site,
+    deregistering on destruction. **Populated but not yet consumed** — the Dispatcher (WI 755+)
+    will operate over it; the future fleet HUD reads from it (WI 622 foundation).
+  - `DEFAULT_OWNER = 'player'`: the single-player owner until multiplayer; `Ship`/`AutoMiner`
+    carry `owner` (persisted, save v30). `withOwnerDefault`: the pure v29→v30 migration transform.
 
 - **attachmentTypes** `/src/state/attachmentTypes.ts`
   - Types: `AttachmentPoint`, `AttachmentPointSize`, `NetStorePayload`, `AutoMinerPayload`, `CargoNetPayload`, `ReservedPayload` (a slot committed to an incoming miner/net before pickup — non-null so free-slot checks treat it as occupied; `kind` never matches a real payload), `AttachmentPayload`

@@ -35,6 +35,7 @@ export interface CargoNetSnapshot {
 
 export interface AutoMinerSnapshot {
   id: string
+  owner: string
   state: AutoMinerState
   condition: number
   asteroidId: string | null
@@ -52,6 +53,7 @@ export interface AutoMinerSnapshot {
 
 export interface ShipSnapshot {
   id: string
+  owner: string
   name: string
   x: number
   y: number
