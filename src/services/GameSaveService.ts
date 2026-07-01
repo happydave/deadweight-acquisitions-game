@@ -1,15 +1,22 @@
 import type { SaveState } from '../state/gameState'
 import { makeDefaultLoadout } from '../state/attachmentTypes'
-import { HAULER_FUEL_MAX, HAULER_RCS_MAX, HAULER_BATTERY_MAX } from '../entities/Ship'
-import { BASE_STORAGE_CAPACITY, ORE_SILO_CAPACITY } from '../entities/Base'
 import { pureComposition } from '../world/composition'
 import type { ResourceType } from '../world/worldConfig'
-import { MINER_BATTERY_MAX } from '../entities/AutoMiner'
+// Save-default capacity constants come from the Phaser-free entityConstants module (WI 774),
+// not the entity classes, so importing this save layer pulls no Phaser (ARCHITECTURE line 17).
+import {
+  HAULER_FUEL_MAX,
+  HAULER_RCS_MAX,
+  HAULER_BATTERY_MAX,
+  BASE_STORAGE_CAPACITY,
+  ORE_SILO_CAPACITY,
+  MINER_BATTERY_MAX,
+} from '../state/entityConstants'
 import { withOwnerDefault } from '../state/fleet'
 
 const SAVE_KEY = 'dwa-save'
 
-function migrate(raw: SaveState): SaveState | null {
+export function migrate(raw: SaveState): SaveState | null {
   // Each case falls through so saves upgrade through all intermediate versions.
   switch (raw.schemaVersion) {
     case 1:

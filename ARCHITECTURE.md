@@ -14,7 +14,7 @@
 ```
 Forbidden: /src/ui/ Svelte components holding references to Phaser objects — all data routes through Svelte writable stores
 Forbidden: /src/scenes/dispatchLogic.ts importing from Phaser — pure functions with structural interfaces only
-Forbidden: /src/services/GameSaveService.ts importing from Phaser — operates on plain SaveState objects only
+Forbidden: /src/services/GameSaveService.ts importing from Phaser — operates on plain SaveState objects only; save-default capacity constants come from the Phaser-free /src/state/entityConstants.ts (WI 774), and /src/services/GameSaveService.test.ts guards this by importing migrate() in the headless test env
 Required:  all persistence routes through GameSaveService → localStorage (key: 'dwa-save')
 Required:  all UI→game commands route through commandQueue writable store; drained each frame by SpaceScene.drainCommandQueue()
 Required:  all entity→UI data routes through Svelte writable stores via each entity's pushToStore() method
@@ -211,6 +211,14 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
 - **gameState** `/src/state/gameState.ts`
   - Type definitions only: `SaveState`, `ShipSnapshot`, `AutoMinerSnapshot`, `CargoNetSnapshot`, `AsteroidSnapshot`, `BaseSnapshot`
   - Not a Svelte store — holds the initial/default plain object for save state construction
+
+- **entityConstants** `/src/state/entityConstants.ts` (Phaser-free, WI 774)
+  - The persisted capacity/limit constants the save layer defaults missing fields to on older
+    saves: `HAULER_FUEL_MAX`/`HAULER_RCS_MAX`/`HAULER_BATTERY_MAX`, `BASE_STORAGE_CAPACITY`/
+    `ORE_SILO_CAPACITY`, `MINER_BATTERY_MAX`. Defined here (not in the Phaser entity classes) so
+    `GameSaveService` pulls no Phaser; the entity classes **re-export** each, so existing
+    imports (`import { HAULER_FUEL_MAX } from '../entities/Ship'`) are unchanged. `gameState.ts`
+    also reads its base capacities from here instead of inlining literals.
 
 - **fleet** `/src/state/fleet.ts` (pure/tested, WI 754)
   - `Fleet<S, M>`: the authoritative keyed registry of an owner's ships and miners

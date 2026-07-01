@@ -6,6 +6,7 @@ import type { Composition } from '../world/composition'
 import type { Asteroid } from './Asteroid'
 import { CargoNet } from './CargoNet'
 import { DEFAULT_OWNER } from '../state/fleet'
+import { MINER_BATTERY_MAX } from '../state/entityConstants'
 
 export type AutoMinerState =
   | 'in-transit'
@@ -47,8 +48,10 @@ export const CONDITION_MAX_PENALTY = 0.5
 export const CATASTROPHIC_FAIL_PROB = 0.2
 export const MINER_REPAIR_DURATION_MS = 5000
 
-export const MINER_BATTERY_MAX = 200
 export const MINER_BATTERY_DRAIN_MINING = 2
+// The miner battery maximum lives in state/entityConstants (Phaser-free, for the save layer —
+// WI 774); re-exported here so existing importers of this name are unchanged.
+export { MINER_BATTERY_MAX }
 export const MINER_BATTERY_DRAIN_BEACONING = 0.05
 // Battery fraction at which a mining miner starts beaconing for recovery while
 // still working, and the lower fraction at which it stops mining to preserve

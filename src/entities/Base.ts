@@ -8,6 +8,7 @@ import { investCapacity } from '../world/infrastructure'
 import { type Composition } from '../world/composition'
 import { blendOre } from '../world/processing'
 import { AUTOMINER_PURCHASE_COST, STATION_MINER_SLOT_CAP } from './AutoMiner'
+import { BASE_STORAGE_CAPACITY, ORE_SILO_CAPACITY } from '../state/entityConstants'
 import { getPrice } from '../world/pricingSeam'
 import { SERVICE_SLOT_COUNT } from '../world/serviceSlots'
 import { HANGAR_BAY_COUNT } from '../world/hangarBays'
@@ -22,12 +23,13 @@ const LEVER_RESOURCE: Record<LeverKey, ResourceType> = {
 }
 
 export const BASE_TEXTURE_KEY = 'base'
-export const BASE_STORAGE_CAPACITY = 2000
 // Each silo-expansion purchase raises the total-tonnage cap by this much.
 export const SILO_CAPACITY_INCREMENT = 1000
-// Raw-ore silo: holds mined ore upstream of processing (Phase 5).
-export const ORE_SILO_CAPACITY = 1500
+// Raw-ore silo (holds mined ore upstream of processing, Phase 5) expansion increment.
 export const ORE_SILO_INCREMENT = 1000
+// The base/silo capacities live in state/entityConstants (Phaser-free, for the save layer —
+// WI 774); re-exported here so existing importers of these names are unchanged.
+export { BASE_STORAGE_CAPACITY, ORE_SILO_CAPACITY }
 const EMPTY_COMPOSITION: Composition = { iron: 0, ice: 0, silicates: 0, 'rare-metals': 0 }
 export const STARTING_CREDITS = 750
 export const SHIP_COMMISSION_COST = 500

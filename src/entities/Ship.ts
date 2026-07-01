@@ -24,6 +24,7 @@ import { makeDefaultLoadout, type AttachmentPoint } from '../state/attachmentTyp
 import { MINER_DEPLOY_PROXIMITY } from './AutoMiner'
 import { PLANET_RADIUS } from './Planet'
 import { DEFAULT_OWNER } from '../state/fleet'
+import { HAULER_FUEL_MAX, HAULER_RCS_MAX, HAULER_BATTERY_MAX } from '../state/entityConstants'
 
 export const SHIP_TEXTURE_KEY = 'ship'
 // Generated atlas (asset-harness). When loaded, the hauler renders from this instead of the
@@ -59,7 +60,6 @@ export const CARGO_CAPACITY_TIERS = [200, 350, 550, 800] as const
 export const CARGO_UPGRADE_COSTS  = [300, 600, 1000]     as const
 export const UPGRADE_HANGAR_DURATION = 6  // seconds; halved by pressurization
 
-export const HAULER_FUEL_MAX = 300
 export const HAULER_FUEL_DRAIN_PER_SEC = 3
 export const HAULER_FUEL_EMERGENCY_RESERVE = 100
 // Burn-coast-burn maneuver tuning (WI 752). THRUST_ACCEL is the WI 751 burn
@@ -70,10 +70,11 @@ export const HAULER_FLIP_SECONDS = 1.2         // RCS reorient before braking (v
 export const MANEUVER_ROTATE_RATE = 200        // deg/sec: bounded RCS rotation toward facing
 export const MANEUVER_TERMINAL_CAPTURE = 45    // distance at which brake hands to the slew
 export const MANEUVER_FLOOR_MARGIN = 60        // transfer min-radius = planet radius + margin
-export const HAULER_BATTERY_MAX = 100
 export const HAULER_BATTERY_CHARGE_RATE = 0.5
-export const HAULER_RCS_MAX = 100
 export const HAULER_RCS_DRAIN_MANEUVER = 2
+// Tank/battery maxima live in state/entityConstants (Phaser-free, for the save layer — WI 774);
+// re-exported here so existing importers of these names are unchanged.
+export { HAULER_FUEL_MAX, HAULER_RCS_MAX, HAULER_BATTERY_MAX }
 // Time a hauler spends maneuvering to attach/recover an autominer onto an
 // attachment point. RCS is consumed during this hold via HAULER_RCS_DRAIN_MANEUVER.
 export const HAULER_ATTACH_MANEUVER_MS = 1500
