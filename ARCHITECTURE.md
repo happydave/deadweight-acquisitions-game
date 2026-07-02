@@ -198,8 +198,14 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
   - Outputs: `baseState` store via `pushToStore()` (storage, credits, fleet size, station miner count/slots, owned dock/hangar counts, pressurization, autoDesignate)
   - **Orbits the planet**: `orbitalRadius`/`orbitalAngle` + `advanceOrbit(dt)`
     (Keplerian, `BASE_ORBIT_K`) advanced each frame; `orbitalAngle` persisted. The
-    scene's `updateBaseAttachments()` moves the label, slot/hangar markers, docked/
-    serviced ships, and station-keeping idle ships with it.
+    scene's `updateBaseAttachments(dt)` moves the label, slot/hangar markers, docked/
+    serviced ships, and station-keeping idle ships with it. **Arrival glide (WI 788):** the
+    rest-pin sites (dock slot, hangar bay, asteroid/miner park orbit) place the hull via
+    `settlePin` → pure `world/arrivalSettle.stepToward` (move toward the rest point, capped at
+    `SHIP_SETTLE_SPEED·dt`) instead of `setPosition`, so the residual arrival gap glides rather than
+    snapping (no "blink"). A gap at/under the cap — including the `dt≤0` init/load path's infinite
+    cap — lands exactly, so parked/docked tracking of the orbiting body is unchanged. The maneuver
+    executor and WI 758 reservation timing are untouched.
   - Station: **docks are effectively infinite** — a returning hauler always docks at
     a free owned dock (no fee) else a public dock (fee, unlimited, stacked); a ship
     carries `dockIsPublic` and `chargeDockFee(isPublic)` charges accordingly. The dock is

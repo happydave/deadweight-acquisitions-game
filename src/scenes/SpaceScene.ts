@@ -104,6 +104,7 @@ import { getPrice } from '../world/pricingSeam'
 import { flybyScale, asteroidProximityRadius, keplerianRate, toCartesian, fromCartesian, planTrip, planManeuverLeg, type OrbitalElements } from '../world/movement'
 import { effectivePrice } from '../world/infrastructure'
 import { attachDrawPos, attachOffsetVec, bearingTo } from '../world/minerAttach'
+import { stepToward, SHIP_SETTLE_SPEED } from '../world/arrivalSettle'
 import { infrastructure } from '../state/infrastructureStore'
 import type { LeverKey } from '../entities/Base'
 import { createRng } from '../world/rng'
@@ -797,9 +798,22 @@ export class SpaceScene extends Phaser.Scene {
     return { x: this.base.x + this.hangarOffsets[idx].x, y: this.base.y + this.hangarOffsets[idx].y }
   }
 
+  /**
+   * Places a hull at a (moving) rest point, gliding the residual arrival gap instead of snapping
+   * (WI 788). `dt > 0` (per-frame) caps the move at `SHIP_SETTLE_SPEED·dt` so a large arrival gap
+   * glides while a small tracking gap lands exactly; `dt <= 0` (init/load) uses an infinite cap so
+   * placement is exact, preserving the old hard-pin behaviour.
+   */
+  private settlePin(ship: Ship, restX: number, restY: number, dt: number): void {
+    const cap = dt > 0 ? SHIP_SETTLE_SPEED * dt : Number.POSITIVE_INFINITY
+    const p = stepToward(ship.x, ship.y, restX, restY, cap)
+    ship.setPosition(p.x, p.y)
+  }
+
   /** Repositions the base label, slot/hangar markers, and docked/serviced ships to
-   *  follow the (orbiting) base. Called each frame after the base advances. */
-  private updateBaseAttachments(): void {
+   *  follow the (orbiting) base. Called each frame after the base advances (dt>0); init/load
+   *  calls pass no dt so placement is exact. */
+  private updateBaseAttachments(dt = 0): void {
     if (this.baseLabel) this.baseLabel.setPosition(this.base.x, this.base.y + 40)
 
     if (this.slotMarkerGfx) {
@@ -823,12 +837,12 @@ export class SpaceScene extends Phaser.Scene {
     for (const ship of this.ships) {
       if (ship.dockSlotIndex !== null) {
         const pos = this.dockSlotPos(ship.dockSlotIndex)
-        if (ship.shipState === 'unloading') ship.setPosition(pos.x, pos.y)
+        if (ship.shipState === 'unloading') this.settlePin(ship, pos.x, pos.y, dt)
         else if (ship.shipState === 'traveling-to-base') ship.target = pos
       }
       if (ship.hangarSlotIndex !== null) {
         const pos = this.hangarBayPos(ship.hangarSlotIndex)
-        if (ship.shipState === 'in-hangar' || ship.shipState === 'entering-hangar') ship.setPosition(pos.x, pos.y)
+        if (ship.shipState === 'in-hangar' || ship.shipState === 'entering-hangar') this.settlePin(ship, pos.x, pos.y, dt)
         else if (ship.shipState === 'traveling-to-hangar') ship.target = pos
       }
       if (ship.shipState === 'traveling-to-base' && ship.dockSlotIndex === null) {
@@ -3464,7 +3478,7 @@ export class SpaceScene extends Phaser.Scene {
     // Advance the base along its orbit, then move everything anchored to it
     // (label, slot/hangar markers, docked/serviced ships).
     this.base.advanceOrbit(dt)
-    this.updateBaseAttachments()
+    this.updateBaseAttachments(dt)
 
     this.autoSaveAccumulator += dt
     if (this.autoSaveAccumulator >= AUTO_SAVE_INTERVAL) {
@@ -3697,9 +3711,11 @@ export class SpaceScene extends Phaser.Scene {
           ship.waitOrbitalAngle = Math.atan2(ship.y - ast.y, ship.x - ast.x)
         }
         ship.waitOrbitalAngle += SHIP_PARK_ORBIT_RATE * dt
-        ship.setPosition(
+        this.settlePin(
+          ship,
           ast.x + Math.cos(ship.waitOrbitalAngle) * SHIP_PARK_RADIUS,
           ast.y + Math.sin(ship.waitOrbitalAngle) * SHIP_PARK_RADIUS,
+          dt,
         )
       // Orbit free-orbiting miner while collecting its nets
       } else if (ship.minerTarget && ship.shipState === 'collecting-nets') {
@@ -3708,9 +3724,11 @@ export class SpaceScene extends Phaser.Scene {
           ship.waitOrbitalAngle = Math.atan2(ship.y - m.y, ship.x - m.x)
         }
         ship.waitOrbitalAngle += SHIP_PARK_ORBIT_RATE * dt
-        ship.setPosition(
+        this.settlePin(
+          ship,
           m.x + Math.cos(ship.waitOrbitalAngle) * SHIP_PARK_RADIUS,
           m.y + Math.sin(ship.waitOrbitalAngle) * SHIP_PARK_RADIUS,
+          dt,
         )
       }
       // Keep responding-to-beacon target locked to the moving miner/net it recovers

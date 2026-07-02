@@ -562,8 +562,9 @@ export class Ship extends Phaser.GameObjects.Sprite {
     this.setAngle(this.heading + this.artAngleOffset)
   }
 
-  enterHangar(slotPos: { x: number; y: number }, duration: number): void {
-    this.setPosition(slotPos.x, slotPos.y)
+  enterHangar(_slotPos: { x: number; y: number }, duration: number): void {
+    // Position is owned by the scene's per-frame bay pin, which now glides the hull onto the bay
+    // rather than snapping (WI 788) — so entry no longer hard-sets position here.
     this.hangarServiceTimer = duration
     this.shipState = 'in-hangar'
     this.pushToStore()
