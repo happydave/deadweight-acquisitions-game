@@ -412,6 +412,7 @@ export interface TripCost {
   thrusterFuel: number // total outbound thruster fuel
   rcs: number          // total outbound RCS
   feasible: boolean    // round-trip reachable over the whole (possibly composed) trip
+  errorBound: number   // positional uncertainty of the delivery arrival (WI 757 hysteresis input)
 }
 
 /**
@@ -435,7 +436,7 @@ export function planTrip(
 ): TripCost {
   if (viaBase === null) {
     const plan = planManeuver(ship, target, targetRate, refuel, env, floor, k)
-    return { eta: plan.eta, thrusterFuel: plan.thrusterFuel, rcs: plan.rcs, feasible: plan.feasible }
+    return { eta: plan.eta, thrusterFuel: plan.thrusterFuel, rcs: plan.rcs, feasible: plan.feasible, errorBound: plan.errorBound }
   }
 
   const baseRate = keplerianRate(viaBase.radius, k)
@@ -458,5 +459,6 @@ export function planTrip(
     thrusterFuel: fetch.thrusterFuel + deliver.thrusterFuel,
     rcs: fetch.rcs + deliver.rcs,
     feasible,
+    errorBound: deliver.errorBound, // uncertainty is dominated by the (moving) task-arrival leg
   }
 }

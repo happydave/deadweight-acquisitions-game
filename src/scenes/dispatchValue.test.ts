@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   taskValue, mineOreValue, batteryRescueUrgency, netPriority, assignByValue,
+  preemptionMargin, HYSTERESIS_BASE, COST_WEIGHT,
   INTENT_BONUS,
   type Candidate,
 } from './dispatchValue'
@@ -51,6 +52,41 @@ describe('netPriority', () => {
   })
   it('is -Infinity for a non-finite ETA (infeasible geometry)', () => {
     expect(netPriority(100, Infinity)).toBe(-Infinity)
+  })
+})
+
+describe('preemptionMargin (WI 757)', () => {
+  const CS = 180 // cruise speed
+
+  it('strictly exceeds the error-bound-derived value (positive base floor)', () => {
+    const errValue = COST_WEIGHT * (300 + 200) / CS
+    expect(preemptionMargin(300, 200, CS)).toBeGreaterThan(errValue)
+    expect(preemptionMargin(300, 200, CS)).toBeCloseTo(HYSTERESIS_BASE + errValue, 9)
+  })
+
+  it('reduces to the base floor when there is no estimator error', () => {
+    expect(preemptionMargin(0, 0, CS)).toBe(HYSTERESIS_BASE)
+  })
+
+  it('rises monotonically with each leg error bound', () => {
+    expect(preemptionMargin(600, 200, CS)).toBeGreaterThan(preemptionMargin(300, 200, CS))
+    expect(preemptionMargin(300, 500, CS)).toBeGreaterThan(preemptionMargin(300, 200, CS))
+  })
+
+  it('stays finite for degenerate cruise speed and non-finite error bounds', () => {
+    expect(Number.isFinite(preemptionMargin(300, 200, 0))).toBe(true)
+    expect(preemptionMargin(Infinity, NaN, CS)).toBe(HYSTERESIS_BASE) // treated as zero error
+  })
+
+  it('gates a preemption: B must beat A by more than the margin', () => {
+    // Equal value; B is closer (lower eta) than A. Only a large enough net-priority gap
+    // clears the margin — a tiny one does not (anti-thrash).
+    const aNet = netPriority(60, 40)
+    const marginal = netPriority(60, 40 - 1)   // barely closer
+    const decisive = netPriority(60, 0)        // right on top of B
+    const margin = preemptionMargin(0, 0, CS)  // = HYSTERESIS_BASE
+    expect(marginal - aNet).toBeLessThanOrEqual(margin)     // not preempted
+    expect(decisive - aNet).toBeGreaterThan(margin)         // preempted
   })
 })
 

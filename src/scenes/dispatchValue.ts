@@ -66,6 +66,26 @@ export function netPriority(value: number, etaSeconds: number): number {
   return value - COST_WEIGHT * etaSeconds
 }
 
+/** Value-unit floor a preemption must clear beyond the estimator error, so a bare tie never
+ *  reassigns even at zero estimate uncertainty (calibration; playtest/WI 782-tunable). */
+export const HYSTERESIS_BASE = 8
+
+/**
+ * The hysteresis margin (value units) a candidate task B must beat the ship's current task A by
+ * before a committed ship is reassigned (WI 757). It **strictly exceeds** the WI 751 estimator
+ * error bound, the load-bearing anti-thrash constraint (orbital-transfer review Finding 1): the
+ * two legs' positional `errorBound`s (world units) are converted to value units through the same
+ * cost model — extra seconds ≈ errorBound / cruiseSpeed, value ≈ COST_WEIGHT × seconds — and a
+ * positive `HYSTERESIS_BASE` is added on top, so `margin > errorValue` always. Monotonic in both
+ * error bounds. Degenerate cruiseSpeed is guarded.
+ */
+export function preemptionMargin(errorBoundA: number, errorBoundB: number, cruiseSpeed: number): number {
+  const errA = Number.isFinite(errorBoundA) ? Math.max(0, errorBoundA) : 0
+  const errB = Number.isFinite(errorBoundB) ? Math.max(0, errorBoundB) : 0
+  const errorValue = COST_WEIGHT * (errA + errB) / Math.max(cruiseSpeed, 1e-6)
+  return HYSTERESIS_BASE + errorValue
+}
+
 /** A scored pairing of an open task with a capability-matching ship. `value` is the effective
  *  value for THIS pairing (task base value + any ship-specific readiness bonus). */
 export interface Candidate {

@@ -63,7 +63,7 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     `designationsToRevert`) so it is their single owner.
   - Pure/Phaser-free (the scene assembles the snapshot); unit-tested in `dispatcher.test.ts`.
 
-- **dispatchValue** `/src/scenes/dispatchValue.ts` (pure/tested, WI 756)
+- **dispatchValue** `/src/scenes/dispatchValue.ts` (pure/tested, WI 756 + 757)
   - The value-based, cost-aware assignment policy. `taskValue({oreValue, riskUrgency,
     playerIntent})` combines ore/resource payoff + risk urgency + an additive player-intent
     **bonus** (never an override). `netPriority(value, eta)` = value minus a cost weight × the
@@ -73,9 +73,15 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     candidate is left unserved (legitimate economic abandonment). Helpers: `mineOreValue`
     (resource price × yield, optimistic for unscanned unknowns), `batteryRescueUrgency` (rises as
     a beaconing miner's battery falls). Calibration constants are playtest-tunable; tests fix the
-    *relationships*. The scene supplies value inputs + an injected `planTrip` cost per (task,ship)
-    and only offers **idle** ships as candidates, so committed ships are never re-bound (sticky;
-    preemption is WI 757). Unit-tested in `dispatchValue.test.ts`.
+    *relationships*. The scene supplies value inputs + an injected `planTrip` cost per (task,ship).
+  - **Preemption margin (WI 757):** `preemptionMargin(errorBoundA, errorBoundB, cruiseSpeed)` is
+    the value-unit amount a candidate task B must beat a committed ship's current task A by before
+    it is reassigned. It **strictly exceeds the WI 751 estimator error bound** (the load-bearing
+    anti-thrash constraint): the two legs' positional `errorBound`s are converted to value units
+    through the cost model (extra seconds ≈ errorBound ÷ cruiseSpeed, × the cost weight) and a
+    positive `HYSTERESIS_BASE` floor is added on top. The scene offers idle ships (no threshold)
+    **and** preemptible committed ships (gated by this margin) as candidates; a preempted ship's
+    old task is released and re-opens next reconcile. Unit-tested in `dispatchValue.test.ts`.
 
 - **dispatchLogic** `/src/scenes/dispatchLogic.ts`
   - Inputs: `SlottedShip[]`, `LocatedAsteroid[]`, `Set<string>` (occupied asteroid IDs)
@@ -341,7 +347,9 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     characterization this estimator introduces (the runtime has no acceleration today);
     WI 752 must burn by the same model.
   - **Dispatch trip cost (WI 756):** `planTrip(ship, target, targetRate, refuel, env, floor, k,
-    viaBase)` returns `{eta, thrusterFuel, rcs, feasible}` for the value-based dispatcher. With
+    viaBase)` returns `{eta, thrusterFuel, rcs, feasible, errorBound}` for the value-based
+    dispatcher (`errorBound` = the delivery arrival's positional uncertainty, feeding the WI 757
+    preemption margin). With
     `viaBase = null` it is exactly `planManeuver` (single leg). With `viaBase` supplied (the ship
     must fetch a miner/scanner from base first) it composes ship→base→target, consuming the fetch
     leg's fuel/RCS *before* evaluating the delivery leg's round-trip feasibility — so a fetch that
@@ -454,17 +462,25 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
    b. Reconcile fulfilled designations: a 'fulfilled' designation whose asteroid
       has no attached miner reverts to 'queued' (re-dispatch); re-queue stale scan
       claims; retire queued designations whose asteroid is gone/scanned.
-   c. **Value-based dispatch (WI 755 core + WI 756 policy):**
+   c. **Value-based dispatch (WI 755 core + WI 756 policy + WI 757 preemption):**
       `dispatcher.reconcile(buildDispatchSnapshot())` rebuilds the task list, then
       `assignOpenTasks(openTasks())` scores every feasible, capability-matching, same-owner
-      **idle** ship per open task by value net of the WI 751 `planTrip` cost and greedily matches
+      candidate per open task by value net of the WI 751 `planTrip` cost and greedily matches
       one-to-one (highest net priority first; round-trip feasibility a hard gate; not-carrying
-      priced as the composed ship→base→target trip). Each winning (task, ship) pair runs its
-      per-kind execute helper with the chosen ship: `executeMineTask` (carry / fetch-stored-miner
-      / repair-first) + `claimDesignation`; `executeScanTask` (carried scanner / draw-from-
-      storage); `executeRecoverTask` (service a miner's asteroid or respond to a free-orbit
-      beacon); `initiateCollectOrphanNet`. Committed ships are never re-bound (sticky; preemption
-      is WI 757). The manual `respondToBeacon` command keeps its own nearest-idle selection.
+      priced as the composed ship→base→target trip). Candidates are **idle** ships (no threshold)
+      **plus preemptible committed ships** — an early-transit ship (`traveling-to-asteroid` /
+      `fetching-station-miner` / `responding-to-beacon`, not in a `flip/brake/terminal` phase, not
+      a scan job) is offered task B only if B's net priority beats its current task A's by
+      `preemptionMargin(...)` (which exceeds the estimator error bound, so estimate wobble cannot
+      thrash it). Each winning (task, ship) pair runs its per-kind execute helper with the chosen
+      ship: `executeMineTask` (carry / fetch-stored-miner / repair-first) + `claimDesignation`;
+      `executeScanTask` (carried scanner / draw-from-storage); `executeRecoverTask` (service a
+      miner's asteroid or respond to a free-orbit beacon); `initiateCollectOrphanNet`. When the
+      chosen ship was already committed, `executeAssignment` first calls `releaseCommitment`
+      (un-claim / free reserved slot / drop recovery-map, abort the maneuver) so the abandoned task
+      re-opens next reconcile without stranding the ship; the ship's `assignedTask` hint records
+      the new commitment. The manual `respondToBeacon` command keeps its own nearest-idle selection
+      (and carries no hint, so it is never preempted).
 3. Carrier arrives within MINER_DEPLOY_PROXIMITY → performDeploy(): tween miner to
    asteroid; fulfillDesignation() (→ 'fulfilled'); beginAttachAttempt()
    (ATTACH_FAILURE_PROB, up to ATTACH_MAX_RETRIES; condition raises fail chance,

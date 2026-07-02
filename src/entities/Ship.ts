@@ -145,6 +145,14 @@ const SHIP_HEADING_EPSILON = 0.5
 // treated as coasting (engine plume off, no fuel burn) rather than actively thrusting.
 const THRUST_EPSILON = 0.5
 
+/** A ship's current dispatch commitment (WI 757). Kind mirrors the Dispatcher's TaskKind; kept
+ *  as a local structural type so the entity layer does not import from the scenes layer. */
+export interface AssignedTask {
+  key: string
+  kind: 'mine' | 'scan' | 'recover' | 'collect-net'
+  targetId: string
+}
+
 export class Ship extends Phaser.GameObjects.Sprite {
   readonly id: string
   owner: string = DEFAULT_OWNER // Fleet ownership (WI 754); single-player default until MP
@@ -207,6 +215,12 @@ export class Ship extends Phaser.GameObjects.Sprite {
   private prevTaskedTransit = false
   // True while the maneuver executor is flipping the hull (RCS rotation) — fires RCS puffs.
   private maneuverRotating = false
+  // The dispatch task this ship is currently committed to (WI 757 preemption hint). Transient:
+  // set on every dispatch, cleared when the ship goes idle / departs for base; NOT serialized
+  // (re-derived after load — a freshly-loaded in-transit ship is simply non-preemptible until it
+  // completes and is re-tasked). Lets the Dispatcher compare a committed ship's current task (A)
+  // against a newly-open task (B) without deriving it from state + side maps.
+  assignedTask: AssignedTask | null = null
 
   constructor(
     scene: Phaser.Scene,
@@ -622,8 +636,16 @@ export class Ship extends Phaser.GameObjects.Sprite {
     this.pushToStore()
   }
 
+  /** Abandon the in-flight maneuver so the next tasked leg re-plans from current conditions
+   *  (WI 757 preemption): drop the executor and clear the rotation flag; position is unchanged. */
+  abortManeuver(): void {
+    this.executor = null
+    this.maneuverRotating = false
+  }
+
   departForBase(slotTarget?: { x: number; y: number }): void {
     this.collectSlotProgress.clear()
+    this.assignedTask = null // no longer on a dispatch task (WI 757)
     this.shipState = 'traveling-to-base'
     // Fall back to the live base position (the base orbits); the scene also
     // re-targets in-flight ships each frame to track the moving slot/base.

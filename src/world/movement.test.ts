@@ -400,13 +400,15 @@ describe('planManeuver / planManeuverLeg (WI 751)', () => {
     const target: OrbitalElements = { radius: 1200, phase: 2 }
     const rate = keplerianRate(1200, ORBITAL_K)
 
-    it('single-leg (viaBase null) equals planManeuver eta/fuel/feasibility', () => {
+    it('single-leg (viaBase null) equals planManeuver eta/fuel/feasibility/errorBound', () => {
       const plan = planManeuver(ship, target, rate, base, env(), FLOOR, ORBITAL_K)
       const trip = planTrip(ship, target, rate, base, env(), FLOOR, ORBITAL_K, null)
       expect(trip.eta).toBeCloseTo(plan.eta, 6)
       expect(trip.thrusterFuel).toBeCloseTo(plan.thrusterFuel, 6)
       expect(trip.rcs).toBeCloseTo(plan.rcs, 6)
       expect(trip.feasible).toBe(plan.feasible)
+      expect(trip.errorBound).toBeCloseTo(plan.errorBound, 9)
+      expect(trip.errorBound).toBeGreaterThan(0) // moving target ⇒ positive uncertainty (WI 757)
     })
 
     it('composed (via base) costs strictly more than the single leg — carrying beats fetching', () => {

@@ -1,7 +1,7 @@
 import Phaser from 'phaser'
 import { shipHasFreeMediumSlot, shipHasFreeSmallSlot, shipCarriesScanner } from './dispatchLogic'
 import {
-  taskValue, mineOreValue, batteryRescueUrgency, assignByValue,
+  taskValue, mineOreValue, batteryRescueUrgency, assignByValue, netPriority, preemptionMargin,
   type Candidate,
   MINER_EQUIP_VALUE, NET_CONTENTS_VALUE, RESCUE_BASE, SCAN_BASE_VALUE, EMPTY_MINER_BONUS,
 } from './dispatchValue'
@@ -1182,6 +1182,8 @@ export class SpaceScene extends Phaser.Scene {
     // dispatched" and block its designation. Clear defensively.
     for (const ship of this.ships) {
       if (ship.shipState === 'idle' && ship.asteroidTarget !== null) ship.asteroidTarget = null
+      // An idle ship holds no dispatch task; drop any stale preemption hint (WI 757).
+      if (ship.shipState === 'idle' && ship.assignedTask !== null) ship.assignedTask = null
     }
 
     // Idle carriers at base: recharge their in-transit miners (so a drained miner
@@ -1334,45 +1336,62 @@ export class SpaceScene extends Phaser.Scene {
   private get maneuverFloor(): number { return PLANET_RADIUS + MANEUVER_FLOOR_MARGIN }
 
   /**
-   * Value-based, cost-aware assignment (WI 756). For each open task, score every feasible,
-   * capability-matching, same-owner idle ship by value net of the WI 751 cost-to-reach, then
-   * greedily match one-to-one by net priority. Round-trip feasibility is a hard gate; the
-   * not-carrying-consumable case is priced as the composed ship→base→target trip. Returns the
-   * winning (task, ship) pairs; execution (and thus idle→busy state change) happens per pair,
-   * so a ship claimed by one pair cannot also be executed by a later one.
+   * Value-based, cost-aware assignment (WI 756) + bounded preemption (WI 757). For each open
+   * task, score every feasible, capability-matching, same-owner candidate ship by value net of
+   * the WI 751 cost-to-reach and greedily match one-to-one by net priority (round-trip
+   * feasibility a hard gate; not-carrying priced as the composed ship→base→target trip).
+   * Candidates are idle ships (no threshold) plus **preemptible** committed ships — a committed
+   * ship is offered task B only if B's net priority beats its current task A's by a hysteresis
+   * margin that exceeds the estimator error bound (WI 757). A winning preemption releases A in
+   * `executeAssignment`; A re-opens next reconcile. Idle→busy (and preempt→release) happen per
+   * pair, so a ship used by one pair is not reused by a later one.
    */
   private assignOpenTasks(tasks: Task[]): { task: Task; ship: Ship }[] {
     const idleShips = this.ships.filter(s => s.shipState === 'idle')
-    if (idleShips.length === 0 || tasks.length === 0) return []
+    const preemptibleShips = this.ships.filter(s => this.isPreemptibleShip(s))
+    if ((idleShips.length === 0 && preemptibleShips.length === 0) || tasks.length === 0) return []
 
     const base: OrbitalElements = fromCartesian(this.base.x, this.base.y)
     const candidates: Candidate[] = []
+    const shipById = new Map<string, Ship>()
     const taskByKey = new Map<string, Task>()
+    for (const s of idleShips) shipById.set(s.id, s)
+    for (const s of preemptibleShips) shipById.set(s.id, s)
 
     for (const task of tasks) {
       const spec = this.taskDispatchSpec(task)
       if (!spec) continue
       taskByKey.set(task.key, task)
+
+      // Idle candidates (no preemption threshold).
       for (const ship of idleShips) {
         if (ship.owner !== task.owner) continue
         const cap = this.shipCapabilityFor(ship, task)
         if (!cap) continue
-        const cost = planTrip(
-          { radius: ship.orbitalRadius, phase: ship.orbitalAngle },
-          spec.target, spec.targetRate, base, ship.maneuverEnvelope(),
-          this.maneuverFloor, ORBITAL_K, cap.viaBase ? base : null,
-        )
+        const cost = this.tripCostFor(ship, spec, cap, base)
         candidates.push({
-          taskKey: task.key,
-          shipId: ship.id,
-          value: spec.value + cap.readinessBonus,
-          eta: cost.eta,
-          feasible: cost.feasible,
+          taskKey: task.key, shipId: ship.id,
+          value: spec.value + cap.readinessBonus, eta: cost.eta, feasible: cost.feasible,
         })
+      }
+
+      // Preemptible candidates: only offered if B beats their current task A by the hysteresis
+      // margin (which exceeds the estimator error bound), so estimate wobble cannot cause thrash.
+      for (const ship of preemptibleShips) {
+        if (ship.owner !== task.owner) continue
+        const capB = this.shipCapabilityFor(ship, task)
+        if (!capB) continue
+        const costB = this.tripCostFor(ship, spec, capB, base)
+        if (!costB.feasible) continue
+        const current = this.currentTaskScore(ship, base)
+        const bValue = spec.value + capB.readinessBonus
+        const bNet = netPriority(bValue, costB.eta)
+        const margin = preemptionMargin(current.errorBound, costB.errorBound, ship.maneuverEnvelope().cruiseSpeed)
+        if (bNet - current.netPriority <= margin) continue
+        candidates.push({ taskKey: task.key, shipId: ship.id, value: bValue, eta: costB.eta, feasible: true })
       }
     }
 
-    const shipById = new Map(idleShips.map(s => [s.id, s]))
     const out: { task: Task; ship: Ship }[] = []
     for (const a of assignByValue(candidates)) {
       const task = taskByKey.get(a.taskKey)
@@ -1380,6 +1399,47 @@ export class SpaceScene extends Phaser.Scene {
       if (task && ship) out.push({ task, ship })
     }
     return out
+  }
+
+  /** Price a (ship, task-spec, capability) trip from the ship's current position (WI 756/757). */
+  private tripCostFor(
+    ship: Ship,
+    spec: { target: OrbitalElements; targetRate: number },
+    cap: { viaBase: boolean },
+    base: OrbitalElements,
+  ) {
+    return planTrip(
+      { radius: ship.orbitalRadius, phase: ship.orbitalAngle },
+      spec.target, spec.targetRate, base, ship.maneuverEnvelope(),
+      this.maneuverFloor, ORBITAL_K, cap.viaBase ? base : null,
+    )
+  }
+
+  /** Is `ship` a preemption candidate (WI 757): committed to a dispatch task, in an early tasked
+   *  transit (not a mid-arrival-work state), and not in a committed terminal maneuver phase.
+   *  Scan jobs are excluded (cheap, and releasing one would need a drawn scanner returned). */
+  private isPreemptibleShip(ship: Ship): boolean {
+    const t = ship.assignedTask
+    if (!t || t.kind === 'scan') return false
+    const s = ship.shipState
+    if (s !== 'traveling-to-asteroid' && s !== 'fetching-station-miner' && s !== 'responding-to-beacon') return false
+    const phase = ship.maneuverPhaseInfo()?.phase
+    if (phase === 'flip' || phase === 'brake' || phase === 'terminal') return false
+    return true
+  }
+
+  /** Current task A's net priority + arrival error bound for a preemptible ship, recomputed fresh
+   *  from world state and the ship's current position (WI 757). A vanished/uncapable A ⇒ −∞ net
+   *  priority (any feasible B preempts, which is correct — A is no longer worth completing). */
+  private currentTaskScore(ship: Ship, base: OrbitalElements): { netPriority: number; errorBound: number } {
+    const t = ship.assignedTask
+    if (!t) return { netPriority: -Infinity, errorBound: 0 }
+    const taskA: Task = { key: t.key, kind: t.kind, owner: ship.owner, targetId: t.targetId }
+    const spec = this.taskDispatchSpec(taskA)
+    const cap = this.shipCapabilityFor(ship, taskA)
+    if (!spec || !cap) return { netPriority: -Infinity, errorBound: 0 }
+    const cost = this.tripCostFor(ship, spec, cap, base)
+    return { netPriority: netPriority(spec.value + cap.readinessBonus, cost.eta), errorBound: cost.errorBound }
   }
 
   /**
@@ -1453,14 +1513,53 @@ export class SpaceScene extends Phaser.Scene {
     }
   }
 
-  /** Execute one value-selected assignment via the matching per-kind helper (WI 756). */
+  /**
+   * Execute one value-selected assignment via the matching per-kind helper (WI 756). If the ship
+   * was already committed (a preemption — it is not idle), first release its current task cleanly
+   * so that task re-opens next reconcile, then dispatch to the new one (WI 757). Records the
+   * ship's new commitment (the preemption hint) if the dispatch actually took hold.
+   */
   private executeAssignment(task: Task, ship: Ship): void {
+    if (ship.shipState !== 'idle') this.releaseCommitment(ship)
     switch (task.kind) {
       case 'mine': this.executeMineTask(task.targetId, ship); break
       case 'scan': this.executeScanTask(task.targetId, ship); break
       case 'recover': this.executeRecoverTask(task.targetId, ship); break
       case 'collect-net': this.initiateCollectOrphanNet(task.targetId, ship); break
     }
+    // Only record the commitment if the helper actually dispatched the ship (guards can bail).
+    ship.assignedTask = ship.shipState === 'idle' ? null : { key: task.key, kind: task.kind, targetId: task.targetId }
+  }
+
+  /**
+   * Release a preempted ship's current commitment (WI 757) so the abandoned task re-opens and the
+   * ship is free to take the new one — never stranded. Undoes the per-kind side effects by task
+   * kind (un-claim designation + drop pending-fetch; free a reserved recovery slot + drop the
+   * recovery-target map entry), aborts the in-flight maneuver so the new leg re-plans, and resets
+   * the ship to idle (the new dispatch sets its real state). Defensive: no-ops if a claim/slot no
+   * longer exists.
+   */
+  private releaseCommitment(ship: Ship): void {
+    const t = ship.assignedTask
+    if (t) {
+      if (t.kind === 'mine') {
+        const d = this.designations.find(dd => dd.kind === 'mine' && dd.claimedByShipId === ship.id)
+        if (d) this.releaseDesignation(d.id)
+        this.shipPendingDesignationAsteroid.delete(ship.id)
+      } else if (t.kind === 'recover') {
+        this.releaseReservationFor(ship, t.targetId) // free-orbit miner recovery; asteroid recovery reserves nothing
+        this.shipMinerRecoveryTargets.delete(ship.id)
+      } else if (t.kind === 'collect-net') {
+        this.releaseReservationFor(ship, t.targetId)
+        this.shipNetRecoveryTargets.delete(ship.id)
+      }
+    }
+    ship.abortManeuver()
+    ship.asteroidTarget = null
+    ship.isScanJob = false
+    ship.target = null
+    ship.assignedTask = null
+    ship.shipState = 'idle'
   }
 
   /** Execute a mine task with the value-selected `hauler` (WI 756): carry the miner it holds, or
