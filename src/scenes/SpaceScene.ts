@@ -1,5 +1,10 @@
 import Phaser from 'phaser'
-import { shipHasFreeMediumSlot, selectDispatchTarget, selectHaulerForDesignation, selectScanHauler } from './dispatchLogic'
+import { shipHasFreeMediumSlot, shipHasFreeSmallSlot, shipCarriesScanner } from './dispatchLogic'
+import {
+  taskValue, mineOreValue, batteryRescueUrgency, assignByValue,
+  type Candidate,
+  MINER_EQUIP_VALUE, NET_CONTENTS_VALUE, RESCUE_BASE, SCAN_BASE_VALUE, EMPTY_MINER_BONUS,
+} from './dispatchValue'
 // Dispatch-policy helpers are owned by the Dispatcher module (WI 755); it re-exports them
 // from simLogic (unchanged logic).
 import { Dispatcher, type DispatchSnapshot, type Task, designationsToRevert, chooseDock, shouldReleaseWaitingHauler, planNetCollection } from './dispatcher'
@@ -12,6 +17,7 @@ import { computeHangarBays, HANGAR_BAY_COUNT, HANGAR_PRESSURIZED_FACTOR, type Ha
 import {
   ASTEROID_TEXTURE_SIZE,
   RESOURCE_COLORS,
+  RESOURCE_SELL_PRICES,
   COMPANY_ARRIVAL_BASE_INTERVAL,
   COMPANY_ARRIVAL_MIN_INTERVAL,
   COMPANY_ASTEROID_MAX_COUNT,
@@ -23,7 +29,7 @@ import {
 } from '../world/worldConfig'
 import { Asteroid } from '../entities/Asteroid'
 import { Base, generateBaseTexture, BASE_STORAGE_CAPACITY, ORE_SILO_CAPACITY } from '../entities/Base'
-import { Planet, generatePlanetTexture, PLANET_VARIANT_COUNT } from '../entities/Planet'
+import { Planet, generatePlanetTexture, PLANET_VARIANT_COUNT, PLANET_RADIUS } from '../entities/Planet'
 import {
   Ship,
   generateShipTexture,
@@ -42,6 +48,7 @@ import {
   HAULER_FIELD_CHARGE_FUEL_RATE,
   HAULER_FIELD_CHARGE_BATTERY_RATE,
   HAULER_ATTACH_MANEUVER_MS,
+  MANEUVER_FLOOR_MARGIN,
 } from '../entities/Ship'
 import { refuelStep, refuelCharge } from '../world/refuel'
 
@@ -92,7 +99,7 @@ import {
 } from '../state/autoMinerStore'
 import { GameSaveService } from '../services/GameSaveService'
 import { getPrice } from '../world/pricingSeam'
-import { flybyScale, asteroidProximityRadius, keplerianRate, toCartesian, fromCartesian } from '../world/movement'
+import { flybyScale, asteroidProximityRadius, keplerianRate, toCartesian, fromCartesian, planTrip, type OrbitalElements } from '../world/movement'
 import { effectivePrice } from '../world/infrastructure'
 import { infrastructure } from '../state/infrastructureStore'
 import type { LeverKey } from '../entities/Base'
@@ -1231,12 +1238,14 @@ export class SpaceScene extends Phaser.Scene {
       else if (d.kind === 'scan' && (!ast || ast.scanned)) this.removeDesignation(d.asteroidId, 'scan')
     }
 
-    // Unified dispatch (WI 755): rebuild the task list from world state and run one assignment
-    // pass in source-priority order (mine → scan → recover → collect-net). Selection + execution
-    // stay in the per-kind helpers (parity); ship-state mutation during execution consumes idle
-    // ships across tasks exactly as the legacy sequential loops did.
+    // Unified dispatch (WI 755 core) + value-based assignment (WI 756): rebuild the task list
+    // from world state, then match feasible capability-matching idle ships to open tasks by
+    // value net of the WI 751 cost-to-reach (not source-priority nearest-idle). Execution stays
+    // in the per-kind helpers, now handed the value-selected ship.
     this.dispatcher.reconcile(this.buildDispatchSnapshot())
-    for (const task of this.dispatcher.openTasks()) this.executeTask(task)
+    for (const { task, ship } of this.assignOpenTasks(this.dispatcher.openTasks())) {
+      this.executeAssignment(task, ship)
+    }
 
     // Un-stick haulers waiting at an asteroid that has nothing actionable left
     // (its miner was destroyed on a re-attach, went dark, or was recovered, and
@@ -1321,21 +1330,143 @@ export class SpaceScene extends Phaser.Scene {
     return { mineDesignations, scanDesignations, miners, nets }
   }
 
-  /** Execute one assigned task via the existing per-kind helper (selection + execution stay
-   *  here for parity, WI 755). */
-  private executeTask(task: Task): void {
+  /** Transfer floor (planet radius + margin) — shared by every priced trip (WI 756). */
+  private get maneuverFloor(): number { return PLANET_RADIUS + MANEUVER_FLOOR_MARGIN }
+
+  /**
+   * Value-based, cost-aware assignment (WI 756). For each open task, score every feasible,
+   * capability-matching, same-owner idle ship by value net of the WI 751 cost-to-reach, then
+   * greedily match one-to-one by net priority. Round-trip feasibility is a hard gate; the
+   * not-carrying-consumable case is priced as the composed ship→base→target trip. Returns the
+   * winning (task, ship) pairs; execution (and thus idle→busy state change) happens per pair,
+   * so a ship claimed by one pair cannot also be executed by a later one.
+   */
+  private assignOpenTasks(tasks: Task[]): { task: Task; ship: Ship }[] {
+    const idleShips = this.ships.filter(s => s.shipState === 'idle')
+    if (idleShips.length === 0 || tasks.length === 0) return []
+
+    const base: OrbitalElements = fromCartesian(this.base.x, this.base.y)
+    const candidates: Candidate[] = []
+    const taskByKey = new Map<string, Task>()
+
+    for (const task of tasks) {
+      const spec = this.taskDispatchSpec(task)
+      if (!spec) continue
+      taskByKey.set(task.key, task)
+      for (const ship of idleShips) {
+        if (ship.owner !== task.owner) continue
+        const cap = this.shipCapabilityFor(ship, task)
+        if (!cap) continue
+        const cost = planTrip(
+          { radius: ship.orbitalRadius, phase: ship.orbitalAngle },
+          spec.target, spec.targetRate, base, ship.maneuverEnvelope(),
+          this.maneuverFloor, ORBITAL_K, cap.viaBase ? base : null,
+        )
+        candidates.push({
+          taskKey: task.key,
+          shipId: ship.id,
+          value: spec.value + cap.readinessBonus,
+          eta: cost.eta,
+          feasible: cost.feasible,
+        })
+      }
+    }
+
+    const shipById = new Map(idleShips.map(s => [s.id, s]))
+    const out: { task: Task; ship: Ship }[] = []
+    for (const a of assignByValue(candidates)) {
+      const task = taskByKey.get(a.taskKey)
+      const ship = shipById.get(a.shipId)
+      if (task && ship) out.push({ task, ship })
+    }
+    return out
+  }
+
+  /**
+   * Target orbital elements + base value for an open task (WI 756), or null if the target is
+   * gone. Targets are priced from their world position uniformly (asteroid / miner / net). Value
+   * terms and their world-signal sources are per plan.md; magnitudes are dispatchValue calibration.
+   */
+  private taskDispatchSpec(task: Task): { target: OrbitalElements; targetRate: number; value: number } | null {
+    const at = (x: number, y: number, value: number) => {
+      const target = fromCartesian(x, y)
+      return { target, targetRate: keplerianRate(target.radius, ORBITAL_K), value }
+    }
     switch (task.kind) {
-      case 'mine': this.executeMineTask(task.targetId); break
-      case 'scan': this.executeScanTask(task.targetId); break
-      case 'recover': this.executeRecoverTask(task.targetId); break
-      case 'collect-net': this.initiateCollectOrphanNet(task.targetId); break
+      case 'mine': {
+        const a = this.asteroidMap.get(task.targetId)
+        if (!a) return null
+        const ore = mineOreValue(RESOURCE_SELL_PRICES[a.resourceType], a.isUnknown())
+        return at(a.x, a.y, taskValue({ kind: 'mine', oreValue: ore, riskUrgency: 0, playerIntent: true }))
+      }
+      case 'scan': {
+        const a = this.asteroidMap.get(task.targetId)
+        if (!a) return null
+        return at(a.x, a.y, taskValue({ kind: 'scan', oreValue: SCAN_BASE_VALUE, riskUrgency: 0, playerIntent: true }))
+      }
+      case 'recover': {
+        const a = this.asteroidMap.get(task.targetId)
+        if (a) {
+          // A hauler sent to service a miner at its asteroid (full net waiting / resupply).
+          return at(a.x, a.y, taskValue({ kind: 'recover', oreValue: NET_CONTENTS_VALUE, riskUrgency: RESCUE_BASE, playerIntent: false }))
+        }
+        const m = this.autoMinerMap.get(task.targetId)
+        if (!m) return null
+        const urgency = batteryRescueUrgency(m.battery / MINER_BATTERY_MAX)
+        return at(m.x, m.y, taskValue({ kind: 'recover', oreValue: MINER_EQUIP_VALUE, riskUrgency: urgency, playerIntent: false }))
+      }
+      case 'collect-net': {
+        const n = this.cargoNetMap.get(task.targetId)
+        if (!n) return null
+        return at(n.x, n.y, taskValue({ kind: 'collect-net', oreValue: NET_CONTENTS_VALUE, riskUrgency: RESCUE_BASE * 0.5, playerIntent: n.designatedForCollection }))
+      }
     }
   }
 
-  /** Execute a mine task: dispatch a hauler (carry / fetch-station-miner / repair-first) to the
-   *  asteroid (WI 755; the body of the former mine loop, unchanged, for one queued designation).
-   *  Guards are re-checked so a hauler consumed by an earlier task this pass is not reused. */
-  private executeMineTask(asteroidId: string): void {
+  /**
+   * Whether `ship` can serve `task`, and if so whether it must fetch a consumable from base
+   * first (viaBase → composed multi-leg cost) and any per-pairing readiness bonus (WI 756).
+   * Preserves the capability nuance: carried miner/scanner is single-leg; a stored miner/scanner
+   * drawn from the base is a fetch; an empty carried miner is the preferred redeploy. Returns
+   * null when the ship cannot serve the task at all.
+   */
+  private shipCapabilityFor(ship: Ship, task: Task): { viaBase: boolean; readinessBonus: number } | null {
+    switch (task.kind) {
+      case 'mine': {
+        const minerSlot = ship.attachmentPoints.find(ap => ap.size === 'medium' && ap.payload?.kind === 'auto-miner')
+        if (minerSlot && minerSlot.payload?.kind === 'auto-miner') {
+          const m = this.autoMinerMap.get(minerSlot.payload.minerId)
+          const empty = !!m && m.tetheredNetIds.length === 0 && m.activeNetFill === 0
+          return { viaBase: false, readinessBonus: empty ? EMPTY_MINER_BONUS : 0 }
+        }
+        if (this.base.stationMinerIds.length > 0 && shipHasFreeMediumSlot(ship)) return { viaBase: true, readinessBonus: 0 }
+        return null
+      }
+      case 'scan': {
+        if (shipCarriesScanner(ship)) return { viaBase: false, readinessBonus: 0 }
+        if (this.base.scannerCount > 0 && shipHasFreeSmallSlot(ship)) return { viaBase: true, readinessBonus: 0 }
+        return null
+      }
+      case 'recover':
+      case 'collect-net':
+        return shipHasFreeMediumSlot(ship) ? { viaBase: false, readinessBonus: 0 } : null
+    }
+  }
+
+  /** Execute one value-selected assignment via the matching per-kind helper (WI 756). */
+  private executeAssignment(task: Task, ship: Ship): void {
+    switch (task.kind) {
+      case 'mine': this.executeMineTask(task.targetId, ship); break
+      case 'scan': this.executeScanTask(task.targetId, ship); break
+      case 'recover': this.executeRecoverTask(task.targetId, ship); break
+      case 'collect-net': this.initiateCollectOrphanNet(task.targetId, ship); break
+    }
+  }
+
+  /** Execute a mine task with the value-selected `hauler` (WI 756): carry the miner it holds, or
+   *  fetch a station miner (repair-first when the only stored miner is below the condition
+   *  threshold). Guards are re-checked so a hauler already claimed this pass is not reused. */
+  private executeMineTask(asteroidId: string, hauler: Ship): void {
     const designation = this.designations.find(d => d.kind === 'mine' && d.status === 'queued' && d.asteroidId === asteroidId)
     if (!designation) return
     const asteroid = this.asteroidMap.get(asteroidId)
@@ -1348,16 +1479,6 @@ export class SpaceScene extends Phaser.Scene {
       this.ships.some(s => s.asteroidTarget?.id === asteroidId && !s.isScanJob) ||
       [...this.shipPendingDesignationAsteroid.values()].includes(asteroidId)
     if (alreadyDispatched) return
-
-    const hauler = selectHaulerForDesignation(
-      this.ships,
-      this.base.stationMinerIds.length > 0,
-      minerId => {
-        const m = this.autoMinerMap.get(minerId)
-        return !!m && m.tetheredNetIds.length === 0 && m.activeNetFill === 0
-      },
-    )
-    if (!hauler) return
 
     if (!this.claimDesignation(designation.id, hauler.id)) return
 
@@ -1386,15 +1507,15 @@ export class SpaceScene extends Phaser.Scene {
     }
   }
 
-  /** Execute a recover task: an asteroid target sends a hauler to that asteroid
-   *  (dispatchToAsteroid); a free-orbit miner target responds to its beacon (WI 755). */
-  private executeRecoverTask(targetId: string): void {
+  /** Execute a recover task with the value-selected `ship` (WI 756): an asteroid target services
+   *  the miner there (dispatchToAsteroid); a free-orbit miner target responds to its beacon. */
+  private executeRecoverTask(targetId: string, ship: Ship): void {
     const asteroid = this.asteroidMap.get(targetId)
     if (asteroid) {
-      this.dispatchToAsteroid(asteroid)
+      this.dispatchToAsteroid(asteroid, ship)
       return
     }
-    this.initiateRespondToBeacon(targetId)
+    this.initiateRespondToBeacon(targetId, ship)
   }
 
   /**
@@ -1590,13 +1711,11 @@ export class SpaceScene extends Phaser.Scene {
     }
   }
 
-  private dispatchToAsteroid(asteroid: Asteroid): void {
-    const nearest = selectDispatchTarget(this.ships, asteroid)
-    if (!nearest) return
-    nearest.asteroidTarget = asteroid
-    nearest.target = { x: asteroid.x, y: asteroid.y }
-    nearest.shipState = 'traveling-to-asteroid'
-    nearest.pushToStore()
+  private dispatchToAsteroid(asteroid: Asteroid, ship: Ship): void {
+    ship.asteroidTarget = asteroid
+    ship.target = { x: asteroid.x, y: asteroid.y }
+    ship.shipState = 'traveling-to-asteroid'
+    ship.pushToStore()
   }
 
   private performAtAsteroidRecovery(ship: Ship, miner: AutoMiner): void {
@@ -1950,7 +2069,10 @@ export class SpaceScene extends Phaser.Scene {
     })
   }
 
-  private initiateRespondToBeacon(minerId: string): void {
+  /** Respond to a miner's recovery beacon. `preselected` is the value-chosen hauler on the
+   *  auto-dispatch path (WI 756); the manual `respondToBeacon` player command omits it and falls
+   *  back to nearest-idle-with-free-medium-slot selection. */
+  private initiateRespondToBeacon(minerId: string, preselected?: Ship): void {
     const miner = this.autoMinerMap.get(minerId)
     if (!miner || (miner.state !== 'standby-beaconing' && miner.state !== 'stuck' && miner.state !== 'dark')) return
 
@@ -1961,7 +2083,7 @@ export class SpaceScene extends Phaser.Scene {
 
     // Only consider idle haulers that have a free medium slot, so a full idle
     // hauler nearest the beacon does not block recovery by others.
-    const nearestIdle = this.ships
+    const hauler = preselected ?? this.ships
       .filter(s => s.shipState === 'idle' && shipHasFreeMediumSlot(s))
       .reduce<Ship | null>((best, s) => {
         if (!best) return s
@@ -1969,27 +2091,28 @@ export class SpaceScene extends Phaser.Scene {
         const dS = Phaser.Math.Distance.Between(s.x, s.y, miner.x, miner.y)
         return dS < dBest ? s : best
       }, null)
-    if (!nearestIdle) return
+    if (!hauler) return
 
     // Reserve the slot (do not write the real miner payload) until the hauler
     // actually reaches and recovers the miner.
-    if (!this.claimFreeMediumSlot(nearestIdle, { kind: 'reserved', forKind: 'auto-miner', targetId: miner.id })) return
+    if (!this.claimFreeMediumSlot(hauler, { kind: 'reserved', forKind: 'auto-miner', targetId: miner.id })) return
 
-    nearestIdle.asteroidTarget = null
-    nearestIdle.target = { x: miner.x, y: miner.y }
-    nearestIdle.shipState = 'responding-to-beacon'
-    nearestIdle.pushToStore()
-    this.shipMinerRecoveryTargets.set(nearestIdle.id, miner.id)
+    hauler.asteroidTarget = null
+    hauler.target = { x: miner.x, y: miner.y }
+    hauler.shipState = 'responding-to-beacon'
+    hauler.pushToStore()
+    this.shipMinerRecoveryTargets.set(hauler.id, miner.id)
   }
 
-  /** Dispatches the nearest idle hauler with a free slot to collect an orphaned net. */
-  private initiateCollectOrphanNet(netId: string): void {
+  /** Collect an orphaned net. `preselected` is the value-chosen hauler on the auto-dispatch path
+   *  (WI 756); with none supplied it falls back to nearest-idle-with-free-medium-slot. */
+  private initiateCollectOrphanNet(netId: string, preselected?: Ship): void {
     const net = this.cargoNetMap.get(netId)
     if (!net || net.freeOrbitalRadius === null || net.state !== 'full-tethered') return
     // Idempotency: not already being collected.
     if ([...this.shipNetRecoveryTargets.values()].includes(netId)) return
 
-    const nearestIdle = this.ships
+    const hauler = preselected ?? this.ships
       .filter(s => s.shipState === 'idle' && shipHasFreeMediumSlot(s))
       .reduce<Ship | null>((best, s) => {
         if (!best) return s
@@ -1997,15 +2120,15 @@ export class SpaceScene extends Phaser.Scene {
         const dS = Phaser.Math.Distance.Between(s.x, s.y, net.x, net.y)
         return dS < dBest ? s : best
       }, null)
-    if (!nearestIdle) return
+    if (!hauler) return
 
-    if (!this.claimFreeMediumSlot(nearestIdle, { kind: 'reserved', forKind: 'cargo-net', targetId: netId })) return
+    if (!this.claimFreeMediumSlot(hauler, { kind: 'reserved', forKind: 'cargo-net', targetId: netId })) return
 
-    nearestIdle.asteroidTarget = null
-    nearestIdle.target = { x: net.x, y: net.y }
-    nearestIdle.shipState = 'responding-to-beacon'
-    nearestIdle.pushToStore()
-    this.shipNetRecoveryTargets.set(nearestIdle.id, netId)
+    hauler.asteroidTarget = null
+    hauler.target = { x: net.x, y: net.y }
+    hauler.shipState = 'responding-to-beacon'
+    hauler.pushToStore()
+    this.shipNetRecoveryTargets.set(hauler.id, netId)
   }
 
   /** Collects an orphaned net onto the arriving hauler (resolves its reservation). */
@@ -2649,9 +2772,9 @@ export class SpaceScene extends Phaser.Scene {
     if (reverted) designationQueue.set([...this.designations])
   }
 
-  /** Execute a scan task: dispatch a scanner-capable hauler to the asteroid (WI 755; the body
-   *  of the former dispatchScans loop, unchanged, for one queued scan designation). */
-  private executeScanTask(asteroidId: string): void {
+  /** Execute a scan task with the value-selected `hauler` (WI 756): use a carried scanner, or
+   *  draw one from station storage (the ship was chosen with a free small slot when drawing). */
+  private executeScanTask(asteroidId: string, hauler: Ship): void {
     const designation = this.designations.find(d => d.kind === 'scan' && d.status === 'queued' && d.asteroidId === asteroidId)
     if (!designation) return
     const asteroid = this.asteroidMap.get(asteroidId)
@@ -2662,12 +2785,11 @@ export class SpaceScene extends Phaser.Scene {
     // A scan ship is already en route to this asteroid.
     if (this.ships.some(s => s.isScanJob && s.asteroidTarget?.id === asteroidId)) return
 
-    const pick = selectScanHauler(this.ships, this.base.scannerCount, { x: asteroid.x, y: asteroid.y })
-    if (!pick) return // no scanner-capable hauler available (shortage) — leave queued
-    if (!this.claimDesignation(designation.id, pick.ship.id)) return
+    const drawFromStorage = !shipCarriesScanner(hauler)
+    if (drawFromStorage && this.base.scannerCount <= 0) return // shortage — leave queued
+    if (!this.claimDesignation(designation.id, hauler.id)) return
 
-    const hauler = pick.ship
-    if (pick.drawFromStorage) {
+    if (drawFromStorage) {
       const slot = hauler.attachmentPoints.find(ap => ap.size === 'small' && ap.payload === null)
       if (!slot) {
         this.releaseDesignation(designation.id)

@@ -4,6 +4,7 @@ import { selectedShip, type ShipState } from '../state/shipStore'
 import { ORBITAL_K, type ResourceType } from '../world/worldConfig'
 import {
   type OrbitalElements,
+  type ManeuverEnvelope,
   advanceOrbit,
   leadInterceptStep,
   toCartesian,
@@ -404,6 +405,26 @@ export class Ship extends Phaser.GameObjects.Sprite {
       this.shipState === 'traveling-to-hangar' ||
       this.shipState === 'fetching-station-miner'
     )
+  }
+
+  /**
+   * Performance envelope for the WI 751 cost estimator (`planManeuver`/`planTrip`), built from
+   * the same burn model the executor uses so priced cost matches executed cost. Carries the
+   * ship's *current* thruster/RCS and the real emergency reserve, so round-trip feasibility
+   * (WI 756) reflects this ship's live fuel state. `rcsSecondsPerLeg` mirrors the executor's
+   * planEnvelope (clearance + flip).
+   */
+  maneuverEnvelope(): ManeuverEnvelope {
+    return {
+      cruiseSpeed: SHIP_SPEED,
+      thrustAccel: HAULER_THRUST_ACCEL,
+      thrusterDrainPerSec: HAULER_FUEL_DRAIN_PER_SEC,
+      rcsDrainPerSec: HAULER_RCS_DRAIN_MANEUVER,
+      rcsSecondsPerLeg: HAULER_CLEARANCE_SECONDS + HAULER_FLIP_SECONDS,
+      thrusterFuel: this.thrusterFuel,
+      rcs: this.rcsFuel,
+      emergencyReserve: HAULER_FUEL_EMERGENCY_RESERVE,
+    }
   }
 
   /** Performance envelope + tuning for the maneuver executor, per tasked transit. */

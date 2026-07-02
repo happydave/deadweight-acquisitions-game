@@ -405,3 +405,58 @@ export function planManeuver(
     returnLeg,
   }
 }
+
+/** The dispatch-facing cost of a full assignment trip and its round-trip feasibility (WI 756). */
+export interface TripCost {
+  eta: number          // total outbound time-to-reach (fetch leg + delivery leg, when fetching)
+  thrusterFuel: number // total outbound thruster fuel
+  rcs: number          // total outbound RCS
+  feasible: boolean    // round-trip reachable over the whole (possibly composed) trip
+}
+
+/**
+ * Price an assignment trip for the value-based dispatcher (WI 756). When `viaBase` is null the
+ * trip is the single outbound leg ship→target and this is exactly `planManeuver`. When `viaBase`
+ * is provided (the ship must fetch a consumable — a miner or scanner — from the base first), the
+ * trip is composed ship→base→target: the fetch leg's fuel/RCS are consumed *before* the delivery
+ * leg's own round-trip feasibility is evaluated, so a fetch that would strand the ship reads as
+ * infeasible. This is how "prefer a ship already carrying the consumable" emerges from cost —
+ * the single-leg case is strictly cheaper than the composed two-leg case (review Finding 2).
+ */
+export function planTrip(
+  ship: OrbitalElements,
+  target: OrbitalElements,
+  targetRate: number,
+  refuel: OrbitalElements,
+  env: ManeuverEnvelope,
+  floor: number,
+  k: number,
+  viaBase: OrbitalElements | null,
+): TripCost {
+  if (viaBase === null) {
+    const plan = planManeuver(ship, target, targetRate, refuel, env, floor, k)
+    return { eta: plan.eta, thrusterFuel: plan.thrusterFuel, rcs: plan.rcs, feasible: plan.feasible }
+  }
+
+  const baseRate = keplerianRate(viaBase.radius, k)
+  const fetch = planManeuverLeg(ship, viaBase, baseRate, env, floor)
+  const baseArrival: OrbitalElements = { radius: viaBase.radius, phase: viaBase.phase + baseRate * fetch.eta }
+  // Delivery + round-trip planned on the fuel/RCS remaining after the fetch leg.
+  const afterFetch: ManeuverEnvelope = {
+    ...env,
+    thrusterFuel: env.thrusterFuel - fetch.thrusterFuel,
+    rcs: env.rcs - fetch.rcs,
+  }
+  const deliver = planManeuver(baseArrival, target, targetRate, refuel, afterFetch, floor, k)
+  const feasible =
+    Number.isFinite(fetch.eta) &&
+    Number.isFinite(fetch.thrusterFuel) &&
+    Number.isFinite(fetch.rcs) &&
+    deliver.feasible
+  return {
+    eta: fetch.eta + deliver.eta,
+    thrusterFuel: fetch.thrusterFuel + deliver.thrusterFuel,
+    rcs: fetch.rcs + deliver.rcs,
+    feasible,
+  }
+}

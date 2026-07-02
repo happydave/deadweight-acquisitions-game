@@ -12,6 +12,7 @@ import {
   leadInterceptStep,
   planManeuver,
   planManeuverLeg,
+  planTrip,
   type OrbitalElements,
   type ManeuverEnvelope,
 } from './movement'
@@ -390,6 +391,41 @@ describe('planManeuver / planManeuverLeg (WI 751)', () => {
       expect(plan.feasible).toBe(false)
       expect(Number.isFinite(plan.eta)).toBe(false)
       expect(Number.isNaN(plan.eta)).toBe(false)
+    })
+  })
+
+  describe('planTrip — dispatch cost composition (WI 756)', () => {
+    const base: OrbitalElements = { radius: 500, phase: 0 } // refuel + fetch source
+    const ship: OrbitalElements = { radius: 650, phase: 0 }
+    const target: OrbitalElements = { radius: 1200, phase: 2 }
+    const rate = keplerianRate(1200, ORBITAL_K)
+
+    it('single-leg (viaBase null) equals planManeuver eta/fuel/feasibility', () => {
+      const plan = planManeuver(ship, target, rate, base, env(), FLOOR, ORBITAL_K)
+      const trip = planTrip(ship, target, rate, base, env(), FLOOR, ORBITAL_K, null)
+      expect(trip.eta).toBeCloseTo(plan.eta, 6)
+      expect(trip.thrusterFuel).toBeCloseTo(plan.thrusterFuel, 6)
+      expect(trip.rcs).toBeCloseTo(plan.rcs, 6)
+      expect(trip.feasible).toBe(plan.feasible)
+    })
+
+    it('composed (via base) costs strictly more than the single leg — carrying beats fetching', () => {
+      const single = planTrip(ship, target, rate, base, env(), FLOOR, ORBITAL_K, null)
+      const composed = planTrip(ship, target, rate, base, env(), FLOOR, ORBITAL_K, base)
+      expect(composed.eta).toBeGreaterThan(single.eta)
+      expect(composed.thrusterFuel).toBeGreaterThan(single.thrusterFuel)
+      expect(composed.feasible).toBe(true)
+    })
+
+    it('composed feasibility accounts for the fetch leg burning fuel first', () => {
+      // Budget just enough working thruster for the single-leg round trip. The composed trip
+      // (which adds the fetch leg + a longer base→target delivery) needs strictly more, so it
+      // is infeasible at the same budget while the single leg is feasible.
+      const sp = planManeuver(ship, target, rate, base, env(), FLOOR, ORBITAL_K)
+      const singleRoundTrip = sp.outbound.thrusterFuel + sp.returnLeg.thrusterFuel
+      const e = env({ thrusterFuel: 100 + singleRoundTrip + 1, emergencyReserve: 100 })
+      expect(planTrip(ship, target, rate, base, e, FLOOR, ORBITAL_K, null).feasible).toBe(true)
+      expect(planTrip(ship, target, rate, base, e, FLOOR, ORBITAL_K, base).feasible).toBe(false)
     })
   })
 })
