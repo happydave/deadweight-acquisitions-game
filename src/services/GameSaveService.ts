@@ -410,6 +410,18 @@ export function migrate(raw: SaveState): SaveState | null {
       } as unknown as SaveState
       // falls through
     case 30:
+      // v30 → v31: add attachAngle=null to every autominer (WI 787). Null = drawn straight up,
+      // reproducing the pre-787 "top" placement, so legacy attached miners do not pop on load.
+      raw = {
+        ...raw,
+        schemaVersion: 31,
+        autoMiners: (raw.autoMiners as unknown as Array<Record<string, unknown>>).map(m => ({
+          ...m,
+          attachAngle: (m as { attachAngle?: number | null }).attachAngle ?? null,
+        })),
+      } as unknown as SaveState
+      // falls through
+    case 31:
       return raw
     default:
       console.warn(`GameSaveService: unrecognized schema version ${raw.schemaVersion}, discarding save`)

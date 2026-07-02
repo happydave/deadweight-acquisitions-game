@@ -103,6 +103,7 @@ import { GameSaveService } from '../services/GameSaveService'
 import { getPrice } from '../world/pricingSeam'
 import { flybyScale, asteroidProximityRadius, keplerianRate, toCartesian, fromCartesian, planTrip, planManeuverLeg, type OrbitalElements } from '../world/movement'
 import { effectivePrice } from '../world/infrastructure'
+import { attachDrawPos, attachOffsetVec, bearingTo } from '../world/minerAttach'
 import { infrastructure } from '../state/infrastructureStore'
 import type { LeverKey } from '../entities/Base'
 import { createRng } from '../world/rng'
@@ -375,6 +376,7 @@ export class SpaceScene extends Phaser.Scene {
       miner.activeResourceType = snap.activeResourceType ?? null
       miner.activeComposition = snap.activeComposition ?? null
       miner.asteroidId = snap.asteroidId
+      miner.attachAngle = snap.attachAngle ?? null
       miner.spareNetCount = snap.spareNetCount
       miner.activeNetFill = snap.activeNetFill
       miner.tetheredNetIds = [...snap.tetheredNetIds]
@@ -382,7 +384,8 @@ export class SpaceScene extends Phaser.Scene {
       if (snap.asteroidId !== null) {
         const asteroid = this.asteroidMap.get(snap.asteroidId)
         if (asteroid) {
-          miner.setPosition(asteroid.x, asteroid.y - 20)
+          const pos = attachDrawPos(asteroid.x, asteroid.y, miner.attachAngle)
+          miner.setPosition(pos.x, pos.y)
           miner.setVisible(true)
         } else {
           console.warn(`AutoMiner ${snap.id}: asteroid ${snap.asteroidId} not found, skipping`)
@@ -613,7 +616,7 @@ export class SpaceScene extends Phaser.Scene {
 
   private buildSaveState(): SaveState {
     return {
-      schemaVersion: 30,
+      schemaVersion: 31,
       worldSeed: gameState.worldSeed,
       gameClock: this.gameClock,
       base: {
@@ -692,6 +695,7 @@ export class SpaceScene extends Phaser.Scene {
         asteroidId: m.asteroidId,
         freeOrbitalRadius: m.freeOrbitalRadius,
         freeOrbitalAngle: m.freeOrbitalAngle,
+        attachAngle: m.attachAngle,
         technologyLevel: m.technologyLevel,
         spareNetCount: m.spareNetCount,
         activeNetFill: m.activeNetFill,
@@ -2567,8 +2571,10 @@ export class SpaceScene extends Phaser.Scene {
     // Clear attachment slot
     ship.attachmentPoints[slotIndex] = { ...slot, payload: null }
 
-    // Reveal miner at ship position, tween to asteroid
+    // Reveal miner at ship position, tween to asteroid. Attach on the side the ship approached
+    // from (first-contact surface), not a fixed top point (WI 787).
     miner.asteroidId = asteroid.id
+    miner.attachAngle = bearingTo(asteroid.x, asteroid.y, ship.x, ship.y)
     miner.state = 'deploying'
     miner.setPosition(ship.x, ship.y)
     miner.setVisible(true)
@@ -2584,13 +2590,12 @@ export class SpaceScene extends Phaser.Scene {
       designationQueue.set([...this.designations])
     }
 
-    const destX = asteroid.x
-    const destY = asteroid.y - 20
+    const dest = attachDrawPos(asteroid.x, asteroid.y, miner.attachAngle)
     this.attachRetryCount.set(ship.id, ATTACH_MAX_RETRIES)
     this.tweens.add({
       targets: miner,
-      x: destX,
-      y: destY,
+      x: dest.x,
+      y: dest.y,
       duration: MINER_DEPLOY_DURATION_MS,
       ease: 'Power2',
       onComplete: () => {
@@ -2669,7 +2674,8 @@ export class SpaceScene extends Phaser.Scene {
 
     if (remaining > 0) {
       this.time.delayedCall(ATTACH_RETRY_DELAY_MS, () => {
-        miner.setPosition(asteroid.x, asteroid.y - 20)
+        const pos = attachDrawPos(asteroid.x, asteroid.y, miner.attachAngle)
+        miner.setPosition(pos.x, pos.y)
         miner.state = 'attaching'
         miner.pushToStore()
         this.beginAttachAttempt(ship, miner, asteroid)
@@ -3507,14 +3513,18 @@ export class SpaceScene extends Phaser.Scene {
       if (miner.asteroidId && deployedStates.has(miner.state)) {
         const asteroid = this.asteroidMap.get(miner.asteroidId)
         if (asteroid) {
-          miner.setPosition(asteroid.x, asteroid.y - 20)
+          // Keep the attached miner pinned to its first-contact surface side as the asteroid
+          // orbits (WI 787 — the stored attachAngle; null → legacy top).
+          const pos = attachDrawPos(asteroid.x, asteroid.y, miner.attachAngle)
+          miner.setPosition(pos.x, pos.y)
         } else if (miner.freeOrbitalRadius === null) {
           // Asteroid gone without a free-orbit assigned (e.g. the load-time
           // drifting→standby-beaconing rescue): adopt a free-orbit from the current
-          // position so the miner coasts rather than freezing (WI 620 Finding 2). Derive
-          // from y+20 to cancel the -20 draw offset so the sprite does not pop. The
-          // free-orbit pass below advances and repositions it this same frame.
-          const el = fromCartesian(miner.x, miner.y + 20)
+          // position so the miner coasts rather than freezing (WI 620 Finding 2). Subtract the
+          // attach offset vector (WI 787) so the derived anchor is the asteroid-centre-equivalent
+          // and the sprite does not pop. The free-orbit pass below advances and repositions it.
+          const off = attachOffsetVec(miner.attachAngle)
+          const el = fromCartesian(miner.x - off.dx, miner.y - off.dy)
           miner.freeOrbitalRadius = el.radius
           miner.freeOrbitalAngle = el.phase
         }

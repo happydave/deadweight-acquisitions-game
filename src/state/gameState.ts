@@ -42,6 +42,7 @@ export interface AutoMinerSnapshot {
   asteroidId: string | null
   freeOrbitalRadius: number | null
   freeOrbitalAngle: number | null
+  attachAngle: number | null
   technologyLevel: number
   spareNetCount: number
   activeNetFill: number

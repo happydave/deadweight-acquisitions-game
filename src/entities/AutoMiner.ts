@@ -121,6 +121,9 @@ export class AutoMiner extends Phaser.GameObjects.Image {
   isSelected: boolean
   freeOrbitalRadius: number | null = null
   freeOrbitalAngle: number | null = null
+  // Surface direction (radians from asteroid centre) this miner attached on; null = not attached
+  // / legacy save → drawn straight up (the pre-WI-787 "top" placement). See world/minerAttach.
+  attachAngle: number | null = null
   battery: number
   beaconReason: BeaconReason = null
   private beaconTimer: Phaser.Time.TimerEvent | null = null
