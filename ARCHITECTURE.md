@@ -48,6 +48,21 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
   - Owns: entity lifecycle (spawn, update, destroy), camera, minimap, starfield, autoDispatch loop, save/load coordination
   - Key responsibilities: `create()` → load or generate world; `update(time, delta)` → per-frame state machine ticks; `autoDispatch()` → runs every `AUTO_DISPATCH_INTERVAL` (4s) via accumulator; `drainCommandQueue()` → translates UI commands to entity mutations; `buildSaveState()` / `loadFromSave()` → serialization boundary
 
+- **dispatcher** `/src/scenes/dispatcher.ts` (pure/tested, WI 755)
+  - The first-class **Dispatcher** owning a single, idempotently-keyed **task list** that
+    replaces `autoDispatch`'s four bespoke per-source loops. `reconcile(snapshot)` rebuilds the
+    open tasks from a plain world-state snapshot (the sweep, authoritative); `notify`/`cancel`
+    are the event intake; both key by **(owner, kind, target)** so they converge and never
+    duplicate. `openTasks()` returns the work in source-priority order (mine → scan → recover →
+    collect-net). `TaskKind = mine | scan | recover | collect-net`.
+  - **Parity-first (WI 755):** selection + execution stay in the scene's per-kind helpers
+    (`executeMineTask`/`executeScanTask`/`executeRecoverTask`/`initiateCollectOrphanNet`), which
+    the single pass calls; ship-state mutation during execution consumes idle ships across tasks
+    exactly as the legacy sequential loops did. The value/cost selector moves into the Dispatcher
+    at WI 756. Re-exports the dispatch-policy helpers (`chooseDock`, `planNetCollection`,
+    `shouldReleaseWaitingHauler`, `designationsToRevert`) so it is their single owner.
+  - Pure/Phaser-free (the scene assembles the snapshot); unit-tested in `dispatcher.test.ts`.
+
 - **dispatchLogic** `/src/scenes/dispatchLogic.ts`
   - Inputs: `SlottedShip[]`, `LocatedAsteroid[]`, `Set<string>` (occupied asteroid IDs)
   - Outputs: nearest eligible ship or asteroid (pure return values, no side effects)
@@ -80,7 +95,7 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
   - Outputs: `selectedAsteroid` store (when selected); emits `'asteroid-selected'` event; `currentQuantity` consumed by AutoMiner
   - Maintains Keplerian orbit: `angle += ORBITAL_K / radius^1.5 * dt`
   - **Composition (Phase 5):** carries a `composition` (`world/composition.ts`, pure/tested: dominant resource 0.6–0.85 + weight-distributed traces, normalized) and a `scanned` flag. `resourceType` is retained as the **dominant** (= max-fraction), so texture/mining/net behaviour is unchanged; composition is latent until the ore pipeline (WI 541) consumes it and the scanner (WI 542) reveals it. Company asteroids skew high-value via `COMPANY_RESOURCE_WEIGHTS`.
-  - **Scanner (Phase 5, WI 542):** the mining designation queue is reused via `kind: 'mine' | 'scan'`. A reusable scanner probe is a `{kind:'scanner'}` small-slot payload bought into station storage (`base.scannerCount`) — small so it does not compete with miners for medium slots. `dispatchScans` (pure selection `dispatchLogic.selectScanHauler`, claim-reconcile for diverted haulers) sends a scanner-hauler (`Ship.isScanJob`) to a scan-designated asteroid; arrival branches to the `'scanning'` ship state; after `SCAN_DURATION_MS` the scene reveals + persists the asteroid's composition. Info-only — never gates mining; probe stays on the hauler (no detach/recovery).
+  - **Scanner (Phase 5, WI 542):** the mining designation queue is reused via `kind: 'mine' | 'scan'`. A reusable scanner probe is a `{kind:'scanner'}` small-slot payload bought into station storage (`base.scannerCount`) — small so it does not compete with miners for medium slots. the dispatcher's scan task (executed by `executeScanTask`, pure selection `dispatchLogic.selectScanHauler`; `reconcileScanClaims` re-queues diverted haulers) sends a scanner-hauler (`Ship.isScanJob`) to a scan-designated asteroid; arrival branches to the `'scanning'` ship state; after `SCAN_DURATION_MS` the scene reveals + persists the asteroid's composition. Info-only — never gates mining; probe stays on the hauler (no detach/recovery).
 
 - **Ship** `/src/entities/Ship.ts` — `Phaser.GameObjects.Sprite` (orbital navigator; no
   physics body — WI 625)
@@ -415,13 +430,17 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
    a. Idle carriers at base: recharge their in-transit miners and store them in
       station storage (deployment never auto-targets arbitrary asteroids).
    b. Reconcile fulfilled designations: a 'fulfilled' designation whose asteroid
-      has no attached miner reverts to 'queued' (re-dispatch).
-   c. For each queued designation (skipping asteroids on attach cooldown):
-      selectHaulerForDesignation() picks an idle hauler — preferring one already
-      carrying an (empty) miner, else routing one to fetch a stored miner first;
-      claimDesignation() marks it 'claimed'.
-   d. Net-starved / full-net miners → dispatch a hauler to the asteroid.
-   e. Designated orphaned nets → initiateCollectOrphanNet() sends a hauler.
+      has no attached miner reverts to 'queued' (re-dispatch); re-queue stale scan
+      claims; retire queued designations whose asteroid is gone/scanned.
+   c. **Unified dispatch (WI 755):** `dispatcher.reconcile(buildDispatchSnapshot())`
+      rebuilds the task list, then one pass over `openTasks()` (mine → scan → recover →
+      collect-net) calls the per-kind execute helper. `executeMineTask` picks an idle
+      hauler via `selectHaulerForDesignation` (carry / fetch-stored-miner / repair-first)
+      and `claimDesignation`s it; `executeScanTask` via `selectScanHauler` (carry /
+      draw-from-storage); `executeRecoverTask` sends a hauler to a net-starved/full-net/
+      beaconing miner's asteroid or responds to a free-orbit beacon; `initiateCollectOrphanNet`
+      collects a designated orphan net. Selection is live per task, so ship-state mutation
+      consumes idle ships across tasks exactly as the former four sequential loops did.
 3. Carrier arrives within MINER_DEPLOY_PROXIMITY → performDeploy(): tween miner to
    asteroid; fulfillDesignation() (→ 'fulfilled'); beginAttachAttempt()
    (ATTACH_FAILURE_PROB, up to ATTACH_MAX_RETRIES; condition raises fail chance,

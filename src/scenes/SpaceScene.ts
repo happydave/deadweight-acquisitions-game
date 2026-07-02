@@ -1,6 +1,8 @@
 import Phaser from 'phaser'
 import { shipHasFreeMediumSlot, selectDispatchTarget, selectHaulerForDesignation, selectScanHauler } from './dispatchLogic'
-import { designationsToRevert, chooseDock, shouldReleaseWaitingHauler, planNetCollection } from './simLogic'
+// Dispatch-policy helpers are owned by the Dispatcher module (WI 755); it re-exports them
+// from simLogic (unchanged logic).
+import { Dispatcher, type DispatchSnapshot, type Task, designationsToRevert, chooseDock, shouldReleaseWaitingHauler, planNetCollection } from './dispatcher'
 import type { AttachmentPayload } from '../state/attachmentTypes'
 import { nanoid } from 'nanoid'
 import { get } from 'svelte/store'
@@ -175,6 +177,9 @@ export class SpaceScene extends Phaser.Scene {
   // Authoritative keyed registry of owned ships + miners (WI 754); the Dispatcher (WI 755+)
   // will operate over it. Populated in parallel with the arrays above; not yet consumed.
   private fleet = new Fleet<Ship, AutoMiner>()
+  // Owns the unified dispatch task list (WI 755): reconcile sweep + event intake, one
+  // assignment pass in source-priority order; execution stays in the per-kind helpers below.
+  private dispatcher = new Dispatcher()
   private cargoNets: CargoNet[] = []
   private cargoNetMap: Map<string, CargoNet> = new Map()
   private shipMinerRecoveryTargets: Map<string, string> = new Map()
@@ -1213,93 +1218,25 @@ export class SpaceScene extends Phaser.Scene {
       designationQueue.set([...this.designations])
     }
 
-    // Fulfil queued mining designations
-    for (const designation of [...this.designations]) {
-      if (designation.status !== 'queued' || designation.kind !== 'mine') continue
-      const asteroid = this.asteroidMap.get(designation.asteroidId)
-      if (!asteroid) {
-        this.retireDesignationsForAsteroid(designation.asteroidId)
-        continue
-      }
-      // Leave the designation queued while the asteroid is in its post-exhaustion
-      // cooldown, rather than dispatching a hauler that would just fail again.
-      if (this.isAsteroidOnCooldown(designation.asteroidId)) continue
-      // Skip if a mining ship is already heading to this asteroid or fetching miner for it
-      const alreadyDispatched =
-        this.ships.some(s => s.asteroidTarget?.id === designation.asteroidId && !s.isScanJob) ||
-        [...this.shipPendingDesignationAsteroid.values()].includes(designation.asteroidId)
-      if (alreadyDispatched) continue
+    // Reconcile stale scan-designation claims (re-queue any whose hauler was lost/diverted).
+    this.reconcileScanClaims()
 
-      const hauler = selectHaulerForDesignation(
-        this.ships,
-        this.base.stationMinerIds.length > 0,
-        minerId => {
-          const m = this.autoMinerMap.get(minerId)
-          return !!m && m.tetheredNetIds.length === 0 && m.activeNetFill === 0
-        },
-      )
-      if (!hauler) continue
-
-      if (!this.claimDesignation(designation.id, hauler.id)) continue
-
-      const hasMiner = hauler.attachmentPoints.some(
-        ap => ap.size === 'medium' && ap.payload?.kind === 'auto-miner',
-      )
-
-      if (hasMiner) {
-        hauler.asteroidTarget = asteroid
-        hauler.target = { x: asteroid.x, y: asteroid.y }
-        hauler.shipState = 'traveling-to-asteroid'
-        hauler.pushToStore()
-      } else {
-        // Check if the station-stored miner is below condition threshold — if so, repair instead
-        const storedMinerId = this.base.stationMinerIds[0]
-        const storedMiner = storedMinerId ? this.autoMinerMap.get(storedMinerId) : null
-        if (storedMiner && storedMiner.condition < CONDITION_CAP_THRESHOLD) {
-          this.releaseDesignation(designation.id)
-          this.initiateRepair(storedMinerId)
-          continue
-        }
-        this.shipPendingDesignationAsteroid.set(hauler.id, designation.asteroidId)
-        hauler.target = { x: this.base.x, y: this.base.y }
-        hauler.shipState = 'fetching-station-miner'
-        hauler.pushToStore()
-      }
+    // Defensive designation cleanup (formerly inside the mine/scan dispatch loops): retire
+    // queued mine designations whose asteroid is gone, and drop queued scan designations whose
+    // asteroid is gone or already scanned — so the snapshot below never carries stale work.
+    for (const d of [...this.designations]) {
+      if (d.status !== 'queued') continue
+      const ast = this.asteroidMap.get(d.asteroidId)
+      if (d.kind === 'mine' && !ast) this.retireDesignationsForAsteroid(d.asteroidId)
+      else if (d.kind === 'scan' && (!ast || ast.scanned)) this.removeDesignation(d.asteroidId, 'scan')
     }
 
-    this.dispatchScans()
-
-    for (const miner of this.autoMiners) {
-      // Free-orbiting miner: use existing beacon-response flow (initiateRespondToBeacon
-      // self-guards against double-claim via isMinerBeingRecovered).
-      if (miner.freeOrbitalRadius !== null && miner.state === 'standby-beaconing') {
-        this.initiateRespondToBeacon(miner.id)
-        continue
-      }
-
-      if (!miner.asteroidId) continue
-      const asteroid = this.asteroidMap.get(miner.asteroidId)
-      if (!asteroid) continue
-
-      const shipEnRoute = this.ships.some(s => s.asteroidTarget?.id === miner.asteroidId)
-      if (shipEnRoute) continue
-
-      if (miner.state === 'standby-beaconing') {
-        this.dispatchToAsteroid(asteroid)
-      } else if (miner.state === 'net-starved') {
-        this.dispatchToAsteroid(asteroid)
-      } else if (miner.state === 'mining' || miner.state === 'ejecting-net') {
-        const fullNets = miner.tetheredNetIds.filter(id => this.cargoNetMap.get(id)?.state === 'full-tethered')
-        if (fullNets.length > 0) this.dispatchToAsteroid(asteroid)
-      }
-    }
-
-    // Dispatch haulers to collect player-designated orphaned nets.
-    for (const net of this.cargoNets) {
-      if (net.designatedForCollection && net.freeOrbitalRadius !== null && net.state === 'full-tethered') {
-        this.initiateCollectOrphanNet(net.id)
-      }
-    }
+    // Unified dispatch (WI 755): rebuild the task list from world state and run one assignment
+    // pass in source-priority order (mine → scan → recover → collect-net). Selection + execution
+    // stay in the per-kind helpers (parity); ship-state mutation during execution consumes idle
+    // ships across tasks exactly as the legacy sequential loops did.
+    this.dispatcher.reconcile(this.buildDispatchSnapshot())
+    for (const task of this.dispatcher.openTasks()) this.executeTask(task)
 
     // Un-stick haulers waiting at an asteroid that has nothing actionable left
     // (its miner was destroyed on a re-attach, went dark, or was recovered, and
@@ -1329,6 +1266,135 @@ export class SpaceScene extends Phaser.Scene {
     // their miners at base via the loop at the top of this method.)
 
     if (this.debugMode) this.checkInvariants()
+  }
+
+  /** Assemble the plain world-state snapshot the Dispatcher reconciles into a task list (WI 755).
+   *  The gating flags mirror the guards the legacy per-source loops applied. */
+  private buildDispatchSnapshot(): DispatchSnapshot {
+    const pendingFetch = new Set(this.shipPendingDesignationAsteroid.values())
+    const mineDesignations = this.designations
+      .filter(d => d.kind === 'mine' && d.status === 'queued')
+      .map(d => ({
+        asteroidId: d.asteroidId,
+        owner: DEFAULT_OWNER,
+        asteroidExists: this.asteroidMap.has(d.asteroidId),
+        onCooldown: this.isAsteroidOnCooldown(d.asteroidId),
+        served:
+          this.ships.some(s => s.asteroidTarget?.id === d.asteroidId && !s.isScanJob) ||
+          pendingFetch.has(d.asteroidId),
+      }))
+    const scanDesignations = this.designations
+      .filter(d => d.kind === 'scan' && d.status === 'queued')
+      .map(d => {
+        const ast = this.asteroidMap.get(d.asteroidId)
+        return {
+          asteroidId: d.asteroidId,
+          owner: DEFAULT_OWNER,
+          asteroidExists: ast !== undefined,
+          scanned: ast?.scanned ?? false,
+          served: this.ships.some(s => s.isScanJob && s.asteroidTarget?.id === d.asteroidId),
+        }
+      })
+    const miners = this.autoMiners.map(m => {
+      const actionableAtAsteroid =
+        m.state === 'standby-beaconing' ||
+        m.state === 'net-starved' ||
+        ((m.state === 'mining' || m.state === 'ejecting-net') &&
+          m.tetheredNetIds.some(id => this.cargoNetMap.get(id)?.state === 'full-tethered'))
+      return {
+        id: m.id,
+        owner: m.owner,
+        asteroidId: m.asteroidId,
+        asteroidExists: m.asteroidId !== null && this.asteroidMap.has(m.asteroidId),
+        freeOrbitBeaconing: m.freeOrbitalRadius !== null && m.state === 'standby-beaconing',
+        actionableAtAsteroid,
+        shipEnRouteToAsteroid: m.asteroidId !== null && this.ships.some(s => s.asteroidTarget?.id === m.asteroidId),
+        beingRecovered: this.isMinerBeingRecovered(m.id),
+      }
+    })
+    const nets = this.cargoNets.map(n => ({
+      id: n.id,
+      owner: DEFAULT_OWNER,
+      collectable: n.designatedForCollection && n.freeOrbitalRadius !== null && n.state === 'full-tethered',
+      beingCollected: [...this.shipNetRecoveryTargets.values()].includes(n.id),
+    }))
+    return { mineDesignations, scanDesignations, miners, nets }
+  }
+
+  /** Execute one assigned task via the existing per-kind helper (selection + execution stay
+   *  here for parity, WI 755). */
+  private executeTask(task: Task): void {
+    switch (task.kind) {
+      case 'mine': this.executeMineTask(task.targetId); break
+      case 'scan': this.executeScanTask(task.targetId); break
+      case 'recover': this.executeRecoverTask(task.targetId); break
+      case 'collect-net': this.initiateCollectOrphanNet(task.targetId); break
+    }
+  }
+
+  /** Execute a mine task: dispatch a hauler (carry / fetch-station-miner / repair-first) to the
+   *  asteroid (WI 755; the body of the former mine loop, unchanged, for one queued designation).
+   *  Guards are re-checked so a hauler consumed by an earlier task this pass is not reused. */
+  private executeMineTask(asteroidId: string): void {
+    const designation = this.designations.find(d => d.kind === 'mine' && d.status === 'queued' && d.asteroidId === asteroidId)
+    if (!designation) return
+    const asteroid = this.asteroidMap.get(asteroidId)
+    if (!asteroid) {
+      this.retireDesignationsForAsteroid(asteroidId)
+      return
+    }
+    if (this.isAsteroidOnCooldown(asteroidId)) return
+    const alreadyDispatched =
+      this.ships.some(s => s.asteroidTarget?.id === asteroidId && !s.isScanJob) ||
+      [...this.shipPendingDesignationAsteroid.values()].includes(asteroidId)
+    if (alreadyDispatched) return
+
+    const hauler = selectHaulerForDesignation(
+      this.ships,
+      this.base.stationMinerIds.length > 0,
+      minerId => {
+        const m = this.autoMinerMap.get(minerId)
+        return !!m && m.tetheredNetIds.length === 0 && m.activeNetFill === 0
+      },
+    )
+    if (!hauler) return
+
+    if (!this.claimDesignation(designation.id, hauler.id)) return
+
+    const hasMiner = hauler.attachmentPoints.some(
+      ap => ap.size === 'medium' && ap.payload?.kind === 'auto-miner',
+    )
+
+    if (hasMiner) {
+      hauler.asteroidTarget = asteroid
+      hauler.target = { x: asteroid.x, y: asteroid.y }
+      hauler.shipState = 'traveling-to-asteroid'
+      hauler.pushToStore()
+    } else {
+      // Check if the station-stored miner is below condition threshold — if so, repair instead
+      const storedMinerId = this.base.stationMinerIds[0]
+      const storedMiner = storedMinerId ? this.autoMinerMap.get(storedMinerId) : null
+      if (storedMiner && storedMiner.condition < CONDITION_CAP_THRESHOLD) {
+        this.releaseDesignation(designation.id)
+        this.initiateRepair(storedMinerId)
+        return
+      }
+      this.shipPendingDesignationAsteroid.set(hauler.id, asteroidId)
+      hauler.target = { x: this.base.x, y: this.base.y }
+      hauler.shipState = 'fetching-station-miner'
+      hauler.pushToStore()
+    }
+  }
+
+  /** Execute a recover task: an asteroid target sends a hauler to that asteroid
+   *  (dispatchToAsteroid); a free-orbit miner target responds to its beacon (WI 755). */
+  private executeRecoverTask(targetId: string): void {
+    const asteroid = this.asteroidMap.get(targetId)
+    if (asteroid) {
+      this.dispatchToAsteroid(asteroid)
+      return
+    }
+    this.initiateRespondToBeacon(targetId)
   }
 
   /**
@@ -2508,6 +2574,9 @@ export class SpaceScene extends Phaser.Scene {
     const entry: MiningDesignation = { id: nanoid(), asteroidId, kind, status: 'queued', claimedByShipId: null }
     this.designations.push(entry)
     designationQueue.set([...this.designations])
+    // Event intake (WI 755): notify the Dispatcher so the task exists immediately; the
+    // per-tick reconcile sweep remains authoritative and gates it on world conditions.
+    this.dispatcher.notify(DEFAULT_OWNER, kind, asteroidId)
   }
 
   removeDesignation(asteroidId: string, kind?: 'mine' | 'scan'): void {
@@ -2515,6 +2584,13 @@ export class SpaceScene extends Phaser.Scene {
       d => d.asteroidId !== asteroidId || (kind !== undefined && d.kind !== kind),
     )
     designationQueue.set([...this.designations])
+    // Event intake (WI 755): drop the corresponding task(s); the sweep would also drop them.
+    if (kind === undefined) {
+      this.dispatcher.cancel(DEFAULT_OWNER, 'mine', asteroidId)
+      this.dispatcher.cancel(DEFAULT_OWNER, 'scan', asteroidId)
+    } else {
+      this.dispatcher.cancel(DEFAULT_OWNER, kind, asteroidId)
+    }
   }
 
   claimDesignation(id: string, shipId: string): boolean {
@@ -2556,8 +2632,9 @@ export class SpaceScene extends Phaser.Scene {
   }
 
   /** Assigns scanner-haulers to queued scan designations (probe stays on the hauler). */
-  private dispatchScans(): void {
-    // Reconcile claimed scan designations whose hauler was diverted/lost → re-queue.
+  /** Re-queue claimed scan designations whose hauler was diverted/lost (WI 755 housekeeping,
+   *  formerly the head of dispatchScans). */
+  private reconcileScanClaims(): void {
     let reverted = false
     for (const d of this.designations) {
       if (d.kind !== 'scan' || d.status !== 'claimed') continue
@@ -2570,38 +2647,41 @@ export class SpaceScene extends Phaser.Scene {
       }
     }
     if (reverted) designationQueue.set([...this.designations])
+  }
 
-    for (const designation of [...this.designations]) {
-      if (designation.status !== 'queued' || designation.kind !== 'scan') continue
-      const asteroid = this.asteroidMap.get(designation.asteroidId)
-      if (!asteroid || asteroid.scanned) {
-        this.removeDesignation(designation.asteroidId, 'scan')
-        continue
-      }
-      // A scan ship is already en route to this asteroid.
-      if (this.ships.some(s => s.isScanJob && s.asteroidTarget?.id === designation.asteroidId)) continue
-
-      const pick = selectScanHauler(this.ships, this.base.scannerCount, { x: asteroid.x, y: asteroid.y })
-      if (!pick) continue // no scanner-capable hauler available (shortage) — leave queued
-      if (!this.claimDesignation(designation.id, pick.ship.id)) continue
-
-      const hauler = pick.ship
-      if (pick.drawFromStorage) {
-        const slot = hauler.attachmentPoints.find(ap => ap.size === 'small' && ap.payload === null)
-        if (!slot) {
-          this.releaseDesignation(designation.id)
-          continue
-        }
-        slot.payload = { kind: 'scanner' }
-        this.base.scannerCount--
-        this.base.pushToStore()
-      }
-      hauler.asteroidTarget = asteroid
-      hauler.isScanJob = true
-      hauler.target = { x: asteroid.x, y: asteroid.y }
-      hauler.shipState = 'traveling-to-asteroid'
-      hauler.pushToStore()
+  /** Execute a scan task: dispatch a scanner-capable hauler to the asteroid (WI 755; the body
+   *  of the former dispatchScans loop, unchanged, for one queued scan designation). */
+  private executeScanTask(asteroidId: string): void {
+    const designation = this.designations.find(d => d.kind === 'scan' && d.status === 'queued' && d.asteroidId === asteroidId)
+    if (!designation) return
+    const asteroid = this.asteroidMap.get(asteroidId)
+    if (!asteroid || asteroid.scanned) {
+      this.removeDesignation(asteroidId, 'scan')
+      return
     }
+    // A scan ship is already en route to this asteroid.
+    if (this.ships.some(s => s.isScanJob && s.asteroidTarget?.id === asteroidId)) return
+
+    const pick = selectScanHauler(this.ships, this.base.scannerCount, { x: asteroid.x, y: asteroid.y })
+    if (!pick) return // no scanner-capable hauler available (shortage) — leave queued
+    if (!this.claimDesignation(designation.id, pick.ship.id)) return
+
+    const hauler = pick.ship
+    if (pick.drawFromStorage) {
+      const slot = hauler.attachmentPoints.find(ap => ap.size === 'small' && ap.payload === null)
+      if (!slot) {
+        this.releaseDesignation(designation.id)
+        return
+      }
+      slot.payload = { kind: 'scanner' }
+      this.base.scannerCount--
+      this.base.pushToStore()
+    }
+    hauler.asteroidTarget = asteroid
+    hauler.isScanJob = true
+    hauler.target = { x: asteroid.x, y: asteroid.y }
+    hauler.shipState = 'traveling-to-asteroid'
+    hauler.pushToStore()
   }
 
   /** Reveals the scanned asteroid's composition, clears the scan job (probe stays on the hauler). */
