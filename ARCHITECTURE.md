@@ -83,6 +83,21 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     **and** preemptible committed ships (gated by this margin) as candidates; a preempted ship's
     old task is released and re-opens next reconcile. Unit-tested in `dispatchValue.test.ts`.
 
+- **dispatchInvariants** `/src/scenes/dispatchInvariants.ts` (pure/tested, WI 759)
+  - The dispatcher's guarantees as detect-only sweeps (mirrors `motionInvariants`: return a list
+    of violation messages; no side effects). `checkNoUnnecessaryIdleness(stillIdleShipIds,
+    openTasks[{key, feasibleShipIds}])` — a still-idle ship in an open same-owner task's feasible
+    set means greedy assignment dropped a candidate (economic abandonment, an empty feasible set,
+    is inert). `checkNoStranding(ships[{id, idle, awayFromBase, shouldReturn, returning}])` — an
+    idle-away-from-base ship that should have returned (full/fuel-marginal) but didn't. The scene
+    (`checkInvariants`, dev/F9, only right after an assignment pass) assembles the plain inputs
+    (re-reconciling so "open" excludes just-dispatched tasks) and `warn`s each violation; it also
+    records `lastNoFitTargets` (open tasks no same-owner ship can afford — the "no feasible
+    candidate" surfacing) for the overlay. The headless policy sim (`dispatchSim.test.ts`)
+    exercises the real `assignByValue`/`netPriority`/`preemptionMargin` over a multi-tick world
+    (contention, no-thrash under estimate noise, preemption boundary). Unit-tested in
+    `dispatchInvariants.test.ts`.
+
 - **dispatchLogic** `/src/scenes/dispatchLogic.ts`
   - Inputs: `SlottedShip[]`, `LocatedAsteroid[]`, `Set<string>` (occupied asteroid IDs)
   - Outputs: nearest eligible ship or asteroid (pure return values, no side effects)
@@ -572,8 +587,13 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
   (idle-cost guarantee).
 - **Dev tooling** (F9, default on in development): a per-tick **invariant sweep**
   (`checkInvariants`, end of autoDispatch) logs structural violations at their
-  origin, and a **debug overlay** (`updateDebugOverlay`) draws per-entity state
-  labels. The bug-prone decisions are also unit-tested via `simLogic`. The sweep
+  origin — including the **dispatch invariants** (WI 759: no-unnecessary-idleness,
+  no-stranding via `dispatchInvariants`) — and a **debug overlay** (`updateDebugOverlay`)
+  draws per-entity state labels, now including each ship's dispatch **assignment** (kind +
+  target; the selected ship also shows its task's value/eta/net-priority breakdown), a
+  **no-fit** marker on open-task targets no ship can afford (economic abandonment), and a
+  preemption notice when a committed ship is diverted. The bug-prone decisions are also
+  unit-tested via `simLogic` and the headless dispatch policy sim (`dispatchSim`). The sweep
   includes **economy invariants** (`world/economyInvariants.ts`, pure/tested:
   non-negative silo/capacity/pressure, positive baseline, current ≤ baseline,
   active-event window validity — over-cap silo is legal and excluded), and the

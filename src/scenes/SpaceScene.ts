@@ -6,6 +6,7 @@ import {
   type Candidate,
   MINER_EQUIP_VALUE, NET_CONTENTS_VALUE, RESCUE_BASE, SCAN_BASE_VALUE, EMPTY_MINER_BONUS,
 } from './dispatchValue'
+import { checkNoUnnecessaryIdleness, checkNoStranding } from './dispatchInvariants'
 // Dispatch-policy helpers are owned by the Dispatcher module (WI 755); it re-exports them
 // from simLogic (unchanged logic).
 import { Dispatcher, type DispatchSnapshot, type Task, designationsToRevert, chooseDock, shouldReleaseWaitingHauler, planNetCollection } from './dispatcher'
@@ -882,6 +883,7 @@ export class SpaceScene extends Phaser.Scene {
   private lastStationUsageKey = ''
   private debugMode = true // F9 toggles dev invariant checks + entity overlay
   private debugLabels: Map<string, Phaser.GameObjects.Text> = new Map() // per-entity debug text
+  private lastNoFitTargets: Set<string> = new Set() // open-task targets with no feasible ship (WI 759 overlay)
   // No-frozen-entity sweep (WI 627): last sampled positions of visible entities + the
   // clock at which they were taken, so the check runs on a fixed minimum interval.
   private motionSamples: Map<string, { x: number; y: number }> = new Map()
@@ -909,6 +911,21 @@ export class SpaceScene extends Phaser.Scene {
     }
     ship.dockSlotIndex = null
     ship.dockIsPublic = false
+  }
+
+  /** Selected-ship value/cost breakdown for its current assigned task (WI 759 overlay): task
+   *  value, priced ETA, and net priority — so the value model is legible while tuning. */
+  private assignmentBreakdown(ship: Ship): string | null {
+    const t = ship.assignedTask
+    if (!t) return null
+    const taskA: Task = { key: t.key, kind: t.kind, owner: ship.owner, targetId: t.targetId }
+    const spec = this.taskDispatchSpec(taskA)
+    const cap = this.shipCapabilityFor(ship, taskA)
+    if (!spec || !cap) return `${t.kind} (target gone)`
+    const cost = this.tripCostFor(ship, spec, cap, fromCartesian(this.base.x, this.base.y))
+    const value = spec.value + cap.readinessBonus
+    const eta = Number.isFinite(cost.eta) ? cost.eta.toFixed(0) : '∞'
+    return `${t.kind} v${Math.round(value)} eta${eta} np${Math.round(netPriority(value, cost.eta))}`
   }
 
   /** Whether an idle ship should return to base rather than keep loitering (WI 758): full, or its
@@ -1332,7 +1349,7 @@ export class SpaceScene extends Phaser.Scene {
     // deployment is now designation-driven only, and idle carriers recharge/store
     // their miners at base via the loop at the top of this method.)
 
-    if (this.debugMode) this.checkInvariants()
+    if (this.debugMode) this.checkInvariants(true)
   }
 
   /** Assemble the plain world-state snapshot the Dispatcher reconciles into a task list (WI 755).
@@ -1576,7 +1593,13 @@ export class SpaceScene extends Phaser.Scene {
    * ship's new commitment (the preemption hint) if the dispatch actually took hold.
    */
   private executeAssignment(task: Task, ship: Ship): void {
-    if (ship.shipState !== 'idle') this.releaseCommitment(ship)
+    if (ship.shipState !== 'idle') {
+      // Preemption event (WI 759 observability) — surfaced only in debug mode so play isn't spammed.
+      if (this.debugMode) {
+        this.pushAttachNotification(`Preempt: ${ship.shipName} → ${task.kind} ${task.targetId.slice(0, 4)}`, false)
+      }
+      this.releaseCommitment(ship)
+    }
     switch (task.kind) {
       case 'mine': this.executeMineTask(task.targetId, ship); break
       case 'scan': this.executeScanTask(task.targetId, ship); break
@@ -1677,8 +1700,11 @@ export class SpaceScene extends Phaser.Scene {
    * Dev-only: assert the simulation's structural invariants and log any violation
    * at its origin. Runs at the end of autoDispatch (a stable checkpoint, after the
    * loop's own fixups) when debug mode (F9) is on. Detects, never throws/fixes.
+   * `postDispatch` gates the dispatch invariants (WI 759): they only hold right after an
+   * assignment pass — on a bare F9 toggle an idle ship + open task may legitimately be
+   * mid-wait for the next tick, so they are skipped there to avoid a transient false positive.
    */
-  private checkInvariants(): void {
+  private checkInvariants(postDispatch = false): void {
     const warn = (msg: string) => {
       console.warn(`[invariant] ${msg}`)
       this.pushAttachNotification(`Invariant: ${msg}`, true)
@@ -1789,6 +1815,50 @@ export class SpaceScene extends Phaser.Scene {
         warn(`activeBeacon ${b.id} references a non-beaconing/absent miner`)
       }
     }
+
+    // Dispatch invariants (WI 759) — only meaningful right after an assignment pass.
+    if (!postDispatch) return
+    // Recompute the task list against current (post-assignment) world state so just-dispatched
+    // tasks are excluded (their ships are now en route ⇒ served); reconcile is idempotent. Then
+    // assert no-unnecessary-idleness (a still-idle ship that could feasibly serve a genuinely-open
+    // same-owner task ⇒ a dropped candidate) and no-stranding.
+    this.dispatcher.reconcile(this.buildDispatchSnapshot())
+    const baseEl = fromCartesian(this.base.x, this.base.y)
+    const idleShipIds = this.ships.filter(s => s.shipState === 'idle').map(s => s.id)
+    const noFit = new Set<string>()
+    const openTaskFeas = this.dispatcher.openTasks().flatMap(task => {
+      const spec = this.taskDispatchSpec(task)
+      if (!spec) return []
+      // Feasible idle ships gate the no-idleness invariant; whether ANY same-owner ship (idle or
+      // busy) can afford the round trip tells us if the task is genuinely unservable — economic
+      // abandonment (WI 759 "no feasible candidate"), surfaced in the overlay, not a violation.
+      const feasibleIdle: string[] = []
+      let anyFeasible = false
+      for (const s of this.ships) {
+        if (s.owner !== task.owner) continue
+        const cap = this.shipCapabilityFor(s, task)
+        if (!cap || !this.tripCostFor(s, spec, cap, baseEl).feasible) continue
+        anyFeasible = true
+        if (s.shipState === 'idle') feasibleIdle.push(s.id)
+      }
+      if (!anyFeasible) noFit.add(task.targetId)
+      return [{ key: task.key, feasibleShipIds: feasibleIdle }]
+    })
+    this.lastNoFitTargets = noFit
+    for (const msg of checkNoUnnecessaryIdleness(idleShipIds, openTaskFeas)) warn(msg)
+
+    const dispositions = this.ships.map(s => {
+      const away = Phaser.Math.Distance.Between(s.x, s.y, this.base.x, this.base.y) > PROXIMITY_BASE_RADIUS
+      const idle = s.shipState === 'idle'
+      return {
+        id: s.id,
+        idle,
+        awayFromBase: away,
+        shouldReturn: idle && away ? this.shipShouldReturnToBase(s) : false,
+        returning: s.shipState === 'traveling-to-base',
+      }
+    })
+    for (const msg of checkNoStranding(dispositions)) warn(msg)
   }
 
   /** Dev-only: per-entity state labels near each entity while debug mode is on. */
@@ -1818,18 +1888,22 @@ export class SpaceScene extends Phaser.Scene {
     for (const ship of this.ships) {
       const dock = ship.dockSlotIndex !== null ? ` d${ship.dockSlotIndex}${ship.dockIsPublic ? 'P' : ''}` : ''
       const hangar = ship.hangarSlotIndex !== null ? ` h${ship.hangarSlotIndex}` : ''
-      // Selected ship also shows its maneuver phase + planned-vs-actual burn (WI 752,
-      // review Finding 4): phase, planned ETA, thruster burned/planned, RCS burned/planned.
+      // Current dispatch assignment (WI 759): kind + short target, so a committed/loitering ship's
+      // task is legible at a glance. The selected ship also shows maneuver phase + planned-vs-actual
+      // burn (WI 752) and its assigned task's value/cost breakdown.
+      const at = ship.assignedTask ? ` →${ship.assignedTask.kind[0]}:${ship.assignedTask.targetId.slice(0, 4)}` : ''
       const maneuver = ship.isSelected ? ship.maneuverDebug() : null
+      const breakdown = ship.isSelected ? this.assignmentBreakdown(ship) : null
       label(`s:${ship.id}`, ship.x, ship.y - 16,
-        `${ship.shipState}${dock}${hangar}\nf${Math.round(ship.thrusterFuel)} r${Math.round(ship.rcsFuel)} b${Math.round(ship.battery)}${maneuver ? `\n${maneuver}` : ''}`,
+        `${ship.shipState}${dock}${hangar}${at}\nf${Math.round(ship.thrusterFuel)} r${Math.round(ship.rcsFuel)} b${Math.round(ship.battery)}${maneuver ? `\n${maneuver}` : ''}${breakdown ? `\n${breakdown}` : ''}`,
         '#88ddff')
     }
     for (const miner of this.autoMiners) {
       if (!miner.visible) continue
       const br = miner.beaconReason ? ` ${miner.beaconReason}` : ''
+      const noFit = this.lastNoFitTargets.has(miner.id) ? ' no-fit' : ''
       label(`m:${miner.id}`, miner.x, miner.y - 10,
-        `${miner.state} c${Math.round(miner.condition * 100)} b${Math.round(miner.battery)}${br}`,
+        `${miner.state} c${Math.round(miner.condition * 100)} b${Math.round(miner.battery)}${br}${noFit}`,
         '#aaddee')
     }
     for (const net of this.cargoNets) {
@@ -1837,12 +1911,14 @@ export class SpaceScene extends Phaser.Scene {
       const tag = net.freeOrbitalRadius !== null
         ? (net.designatedForCollection ? 'untethered·desig' : 'untethered')
         : net.state
-      label(`n:${net.id}`, net.x, net.y + 8, `${tag} ${Math.floor(net.quantity)}`, '#ffcc66', true)
+      const noFit = this.lastNoFitTargets.has(net.id) ? ' no-fit' : ''
+      label(`n:${net.id}`, net.x, net.y + 8, `${tag} ${Math.floor(net.quantity)}${noFit}`, '#ffcc66', true)
     }
     for (const d of this.designations) {
       const ast = this.asteroidMap.get(d.asteroidId)
       if (!ast) continue
-      label(`d:${d.kind}:${d.asteroidId}`, ast.x, ast.y + 14, `[${d.kind[0]}:${d.status}]`, '#88ffaa', true)
+      const noFit = this.lastNoFitTargets.has(d.asteroidId) ? ' no-fit' : ''
+      label(`d:${d.kind}:${d.asteroidId}`, ast.x, ast.y + 14, `[${d.kind[0]}:${d.status}]${noFit}`, '#88ffaa', true)
     }
 
     // Economy readout near the base: per-resource price (current/baseline),
