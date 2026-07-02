@@ -2,6 +2,7 @@ import Phaser from 'phaser'
 import { shipHasFreeMediumSlot, shipHasFreeSmallSlot, shipCarriesScanner } from './dispatchLogic'
 import {
   taskValue, mineOreValue, batteryRescueUrgency, assignByValue, netPriority, preemptionMargin,
+  shouldReturnToBase, RETURN_FUEL_MARGIN,
   type Candidate,
   MINER_EQUIP_VALUE, NET_CONTENTS_VALUE, RESCUE_BASE, SCAN_BASE_VALUE, EMPTY_MINER_BONUS,
 } from './dispatchValue'
@@ -99,7 +100,7 @@ import {
 } from '../state/autoMinerStore'
 import { GameSaveService } from '../services/GameSaveService'
 import { getPrice } from '../world/pricingSeam'
-import { flybyScale, asteroidProximityRadius, keplerianRate, toCartesian, fromCartesian, planTrip, type OrbitalElements } from '../world/movement'
+import { flybyScale, asteroidProximityRadius, keplerianRate, toCartesian, fromCartesian, planTrip, planManeuverLeg, type OrbitalElements } from '../world/movement'
 import { effectivePrice } from '../world/infrastructure'
 import { infrastructure } from '../state/infrastructureStore'
 import type { LeverKey } from '../entities/Base'
@@ -910,8 +911,44 @@ export class SpaceScene extends Phaser.Scene {
     ship.dockIsPublic = false
   }
 
+  /** Whether an idle ship should return to base rather than keep loitering (WI 758): full, or its
+   *  priced ship→base return leg (WI 751) is no longer affordable with the reachability margin. */
+  private shipShouldReturnToBase(ship: Ship): boolean {
+    const env = ship.maneuverEnvelope()
+    const baseEl = fromCartesian(this.base.x, this.base.y)
+    const leg = planManeuverLeg(
+      { radius: ship.orbitalRadius, phase: ship.orbitalAngle },
+      baseEl, keplerianRate(baseEl.radius, ORBITAL_K), env, this.maneuverFloor,
+    )
+    return shouldReturnToBase({
+      hasFreeMediumSlot: shipHasFreeMediumSlot(ship),
+      returnThruster: leg.thrusterFuel,
+      returnRcs: leg.rcs,
+      availThruster: env.thrusterFuel - env.emergencyReserve,
+      availRcs: env.rcs,
+      fuelMargin: RETURN_FUEL_MARGIN,
+    })
+  }
+
+  /** Release a ship from its current position (WI 758): return to base if full/fuel-marginal,
+   *  else loiter in place — go idle and coast on its orbit, a cheap nearby-work candidate. */
+  private returnOrLoiter(ship: Ship): void {
+    if (this.shipShouldReturnToBase(ship)) {
+      this.departShipForBase(ship)
+      return
+    }
+    ship.asteroidTarget = null
+    ship.isScanJob = false
+    ship.target = null
+    ship.assignedTask = null
+    ship.shipState = 'idle'
+    ship.pushToStore()
+  }
+
   private departShipForBase(ship: Ship): void {
-    ship.departForBase(this.assignDockSlot(ship))
+    // Late dock reservation (WI 758): travel to the base now; a dock is reserved only on arrival
+    // (in the begin-unloading handler), so an owned dock never sits reserved during the transit.
+    ship.departForBase()
   }
 
   private assignHangarSlot(ship: Ship): HangarPosition | null {
@@ -970,7 +1007,13 @@ export class SpaceScene extends Phaser.Scene {
 
   private attachShipEvents(ship: Ship): void {
     this.attachShipInput(ship)
-    ship.on('begin-unloading', () => this.processNetUnloading(ship))
+    ship.on('begin-unloading', () => {
+      // Late dock reservation (WI 758): reserve a dock now that the ship has actually arrived,
+      // via the existing chooseDock policy (owned first, else a public dock). unload-complete
+      // releases it. A ship that somehow already holds a slot keeps it.
+      if (ship.dockSlotIndex === null) this.assignDockSlot(ship)
+      this.processNetUnloading(ship)
+    })
     ship.on('attachment-unload-tick', () => this.processAttachmentUnloadTick(ship))
     ship.on('fuel-dry', () => {
       this.pushAttachNotification(`${ship.shipName} out of fuel — coasting`, true)
@@ -1249,6 +1292,17 @@ export class SpaceScene extends Phaser.Scene {
       this.executeAssignment(task, ship)
     }
 
+    // Return-policy pass (WI 758): a loitering (idle, away-from-base) ship that was not just
+    // handed work returns to base when it is full or its priced return leg is no longer
+    // affordable with margin — reachability re-checked each tick as it drifts, so it never coasts
+    // past the point of getting home. Otherwise it keeps loitering as a cheap nearby-work
+    // candidate. Runs AFTER assignment so a loiterer with nearby work is dispatched first.
+    for (const ship of this.ships) {
+      if (ship.shipState !== 'idle') continue
+      if (Phaser.Math.Distance.Between(ship.x, ship.y, this.base.x, this.base.y) <= PROXIMITY_BASE_RADIUS) continue
+      if (this.shipShouldReturnToBase(ship)) this.departShipForBase(ship)
+    }
+
     // Un-stick haulers waiting at an asteroid that has nothing actionable left
     // (its miner was destroyed on a re-attach, went dark, or was recovered, and
     // there are no collectable nets) — they would otherwise wait forever.
@@ -1268,7 +1322,9 @@ export class SpaceScene extends Phaser.Scene {
           m.tetheredNetIds.some(id => this.cargoNetMap.get(id)?.state === 'full-tethered'),
       )
       if (shouldReleaseWaitingHauler(!asteroidGone, hasActionableMiner, hasCollectableNets)) {
-        this.departShipForBase(ship)
+        // WI 758: don't eagerly return — loiter here with spare capacity + fuel so the Dispatcher
+        // can hand this hauler nearby work; only head home if full or fuel-marginal.
+        this.returnOrLoiter(ship)
       }
     }
 

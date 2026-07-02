@@ -37,6 +37,36 @@ export const EMPTY_MINER_BONUS = 6
  *  breaks ties and gently favours nearer/cheaper ships. */
 export const COST_WEIGHT = 0.25
 
+/** Working-thruster headroom (× the bare return-leg cost) a ship keeps before the return-policy
+ *  pass recalls it — a reachability-derived threshold, not a fixed fuel number (WI 758; the
+ *  magnitude is playtest/WI 782-tunable). 1.5 ⇒ return once less than 1.5× the priced return leg
+ *  remains above the emergency reserve. */
+export const RETURN_FUEL_MARGIN = 1.5
+
+export interface ReturnDecisionInputs {
+  readonly hasFreeMediumSlot: boolean
+  readonly returnThruster: number // priced ship→base leg thruster (WI 751)
+  readonly returnRcs: number
+  readonly availThruster: number  // working thruster above the emergency reserve
+  readonly availRcs: number
+  readonly fuelMargin: number     // headroom multiplier
+}
+
+/**
+ * Whether an idle ship should return to base now rather than keep loitering (WI 758). True when
+ * it is full (no free medium slot — nothing more to carry, subsuming WI 545), when the priced
+ * return leg is no longer affordable with margin (recomputed each tick, so a drifting loiterer is
+ * recalled before it strands — design Finding 5), or when the return leg cannot be priced (fail
+ * toward home). Otherwise it loiters (coasts in place, free) as a cheap nearby-work candidate.
+ */
+export function shouldReturnToBase(i: ReturnDecisionInputs): boolean {
+  if (!i.hasFreeMediumSlot) return true
+  if (!Number.isFinite(i.returnThruster) || !Number.isFinite(i.returnRcs)) return true
+  if (i.availThruster < i.returnThruster * i.fuelMargin) return true
+  if (i.availRcs < i.returnRcs * i.fuelMargin) return true
+  return false
+}
+
 export interface TaskValueInputs {
   readonly kind: TaskKind
   readonly oreValue: number

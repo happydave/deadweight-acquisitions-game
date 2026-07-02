@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   taskValue, mineOreValue, batteryRescueUrgency, netPriority, assignByValue,
   preemptionMargin, HYSTERESIS_BASE, COST_WEIGHT,
+  shouldReturnToBase,
   INTENT_BONUS,
   type Candidate,
 } from './dispatchValue'
@@ -52,6 +53,40 @@ describe('netPriority', () => {
   })
   it('is -Infinity for a non-finite ETA (infeasible geometry)', () => {
     expect(netPriority(100, Infinity)).toBe(-Infinity)
+  })
+})
+
+describe('shouldReturnToBase (WI 758)', () => {
+  const ret = (over: Partial<Parameters<typeof shouldReturnToBase>[0]> = {}) =>
+    shouldReturnToBase({
+      hasFreeMediumSlot: true,
+      returnThruster: 20, returnRcs: 8,
+      availThruster: 200, availRcs: 100,
+      fuelMargin: 1.5,
+      ...over,
+    })
+
+  it('returns a full ship regardless of fuel (subsumes WI 545)', () => {
+    expect(ret({ hasFreeMediumSlot: false })).toBe(true)
+  })
+
+  it('loiters with a free slot and ample fuel margin', () => {
+    expect(ret()).toBe(false)
+  })
+
+  it('returns when the priced return leg is no longer affordable with margin', () => {
+    // avail just under returnThruster × margin (20 × 1.5 = 30) ⇒ return.
+    expect(ret({ availThruster: 29 })).toBe(true)
+    expect(ret({ availThruster: 31 })).toBe(false)
+  })
+
+  it('returns when RCS is the binding constraint', () => {
+    expect(ret({ availRcs: 8 * 1.5 - 0.1 })).toBe(true)
+  })
+
+  it('returns (fails toward home) when the return leg cannot be priced', () => {
+    expect(ret({ returnThruster: Infinity })).toBe(true)
+    expect(ret({ returnRcs: NaN })).toBe(true)
   })
 })
 

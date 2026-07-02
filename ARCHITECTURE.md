@@ -182,7 +182,10 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     serviced ships, and station-keeping idle ships with it.
   - Station: **docks are effectively infinite** — a returning hauler always docks at
     a free owned dock (no fee) else a public dock (fee, unlimited, stacked); a ship
-    carries `dockIsPublic` and `chargeDockFee(isPublic)` charges accordingly. Owned
+    carries `dockIsPublic` and `chargeDockFee(isPublic)` charges accordingly. The dock is
+    reserved **on arrival** (`assignDockSlot` in the `begin-unloading` handler), not at
+    departure (WI 758 late reservation), so an owned dock never sits reserved during transit;
+    `unload-complete` releases it. Owned
     docks (occupancy-tracked) and hangar bays (finite, slow: upgrade/repair/storage)
     plus a station autominer inventory (`stationMinerIds`, cap
     `STATION_MINER_SLOT_CAP`). Autominers are **bought into station storage**
@@ -481,6 +484,16 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
       re-opens next reconcile without stranding the ship; the ship's `assignedTask` hint records
       the new commitment. The manual `respondToBeacon` command keeps its own nearest-idle selection
       (and carries no hint, so it is never preempted).
+   d. **Return-policy pass + loiter (WI 758):** after assignment, each **idle, away-from-base**
+      ship is returned to base (`departShipForBase`) when `shipShouldReturnToBase` holds — it is
+      full (no free medium slot) or its priced ship→base leg (`planManeuverLeg`, WI 751) is no
+      longer affordable with the `RETURN_FUEL_MARGIN` headroom (re-checked each tick, so a
+      drifting loiterer is recalled before it strands). Otherwise it **loiters** — an idle ship
+      away from base already coasts on its orbit (free), a cheap nearby-work candidate the next
+      assignment can pick up. The normal completion (`shouldReleaseWaitingHauler`) goes through
+      `returnOrLoiter` rather than eagerly departing. Emergency returns (out-of-fuel,
+      attach-exhaustion, full-at-attach) are unchanged direct returns. (Subsumes WI 489 collect
+      + WI 545 return-full.)
 3. Carrier arrives within MINER_DEPLOY_PROXIMITY → performDeploy(): tween miner to
    asteroid; fulfillDesignation() (→ 'fulfilled'); beginAttachAttempt()
    (ATTACH_FAILURE_PROB, up to ATTACH_MAX_RETRIES; condition raises fail chance,
