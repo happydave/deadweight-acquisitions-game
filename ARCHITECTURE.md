@@ -99,10 +99,14 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     `dispatchInvariants.test.ts`.
 
 - **dispatchLogic** `/src/scenes/dispatchLogic.ts`
-  - Inputs: `SlottedShip[]`, `LocatedAsteroid[]`, `Set<string>` (occupied asteroid IDs)
-  - Outputs: nearest eligible ship or asteroid (pure return values, no side effects)
-  - Exports: `shipHasFreeMediumSlot(ship)`, `selectDispatchTarget(ships, target)`, `selectHaulerForDesignation(ships, hasStoredMiner, isMinerEmpty?)`, `selectDeployTarget(asteroids, ship, occupiedIds)` (the last is retained/tested but no longer called by the scene since deployment became designation-driven)
-  - No Phaser dependency — uses structural interfaces `SlottedShip` and `LocatedAsteroid`; tested independently via Vitest
+  - Pure slot-capability predicates over the structural `SlottedShip` shape: `shipHasFreeMediumSlot`,
+    `shipHasFreeSmallSlot`, `shipCarriesScanner`. Used by the value-based dispatcher's capability
+    check (`SpaceScene.shipCapabilityFor`) and other scene call sites.
+  - The former nearest-idle *selectors* (`selectDispatchTarget` / `selectHaulerForDesignation` /
+    `selectScanHauler` / `selectDeployTarget`) and their private helpers were removed in **WI 781**:
+    the WI 756 value assignment (and designation-driven deployment) superseded them, leaving no
+    production caller.
+  - No Phaser dependency — structural `SlottedShip`; tested independently via Vitest.
 
 - **simLogic** `/src/scenes/simLogic.ts`
   - Pure, Phaser-free simulation *decisions* extracted from SpaceScene (single
