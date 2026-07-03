@@ -121,6 +121,7 @@ import { checkMotion, checkManeuverPhase, type MotionEntity, type ManeuverPhaseE
 import { logInvariant } from '../state/invariantStore'
 import { separate, PROCESSING_RATE } from '../world/processing'
 import { oreSilo } from '../state/oreSiloStore'
+import { helpOpen } from '../state/helpStore'
 
 const METRICS_SAMPLE_INTERVAL = 1
 const METRICS_MAX_SAMPLES = 180
@@ -310,6 +311,11 @@ export class SpaceScene extends Phaser.Scene {
 
   shutdown(): void {
     window.removeEventListener('beforeunload', this.beforeUnloadHandler)
+    // WI 794: drop the help subscription and force the overlay closed so it can't linger over the
+    // menu after leaving play.
+    this.helpUnsub?.()
+    this.helpUnsub = null
+    helpOpen.set(false)
   }
 
   private loadFromSave(save: SaveState): void {
@@ -900,6 +906,8 @@ export class SpaceScene extends Phaser.Scene {
 
   private lastStationUsageKey = ''
   private debugMode = false // off by default (WI 793); F9 toggles dev invariant checks + entity overlay
+  private helpPaused = false // WI 794: sim frozen while the F1 help overlay is open
+  private helpUnsub: (() => void) | null = null // subscription to the helpOpen store
   private debugLabels: Map<string, Phaser.GameObjects.Text> = new Map() // per-entity debug text
   private lastNoFitTargets: Set<string> = new Set() // open-task targets with no feasible ship (WI 759 overlay)
   // No-frozen-entity sweep (WI 627): last sampled positions of visible entities + the
@@ -3237,6 +3245,21 @@ export class SpaceScene extends Phaser.Scene {
       if (this.debugMode) this.checkInvariants()
     })
 
+    // WI 794: F1 toggles the help overlay. The handler is event-based, so it still fires while the
+    // sim is paused (input is not gated), letting the player close the panel.
+    keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.F1).on('down', () => {
+      helpOpen.update(v => !v)
+    })
+    // Freeze the sim while help is open: `helpPaused` early-returns update() (per-frame movement /
+    // markets / processing), and pausing the scene clock + tweens halts the autoDispatch timer,
+    // delayedCalls, and in-flight animations — a true freeze that resumes cleanly on close.
+    this.helpUnsub = helpOpen.subscribe(v => {
+      this.helpPaused = v
+      this.time.paused = v
+      if (v) this.tweens.pauseAll()
+      else this.tweens.resumeAll()
+    })
+
     this.input.on(
       'pointerdown',
       (pointer: Phaser.Input.Pointer, targets: Phaser.GameObjects.GameObject[]) => {
@@ -3484,6 +3507,10 @@ export class SpaceScene extends Phaser.Scene {
   update(_time: number, delta: number): void {
     this.drainCommandQueue()
     this.pushStationUsage()
+
+    // WI 794: freeze the simulation while the help overlay is open (clock, markets, movement,
+    // dispatch, metrics). The F1 handler is event-based so it still fires to close the panel.
+    if (this.helpPaused) return
 
     const dt = delta / 1000
     this.gameClock += dt

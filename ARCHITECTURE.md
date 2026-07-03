@@ -27,8 +27,13 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
 
 - **Entry Point** `/src/main.ts`
   - Inputs: browser DOM, `#hud` element
-  - Outputs: Phaser.Game instance (canvas), three mounted Svelte components (Hud, EntityPanel, BasePanel)
+  - Outputs: Phaser.Game instance (canvas), four mounted Svelte components (Hud, EntityPanel, BasePanel, HelpOverlay)
   - Creates Phaser.Game with scenes [BootScene, MainMenuScene, SpaceScene] and RESIZE scale mode; mounts Svelte UI overlay onto `#hud`
+  - **Help overlay (WI 794):** `HelpOverlay.svelte` is an F1-toggled how-to-play modal driven by the
+    `helpOpen` store. `SpaceScene`'s F1 handler flips the store; while open the sim is **frozen** —
+    `update()` early-returns and the scene clock (`this.time.paused`, halting the autoDispatch timer
+    and delayedCalls) and tweens are paused — and resumes cleanly on close. Input is not gated, so
+    F1/✕ still close it; `shutdown()` forces it closed. A small "F1 Help" chip gives discoverability.
 
 - **BootScene** `/src/scenes/BootScene.ts`
   - Inputs: preloads the generated asset-harness atlases — `dwa_ships`
