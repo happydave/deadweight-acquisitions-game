@@ -965,6 +965,22 @@ export class SpaceScene extends Phaser.Scene {
     })
   }
 
+  /**
+   * Collection-complete handler for a still-producing miner (WI 789): instead of always departing,
+   * the hauler loiters at the asteroid to fill its remaining medium slot(s) — staying in
+   * `waiting-at-asteroid` so the per-frame sweep collects the miner's next full net. It heads home
+   * only when full or when its priced ship→base leg is no longer affordable with margin
+   * (`shipShouldReturnToBase`, re-checked each dispatch tick while it waits, so it cannot strand).
+   */
+  private collectFromProducingMinerComplete(ship: Ship): void {
+    if (this.shipShouldReturnToBase(ship)) {
+      this.departShipForBase(ship)
+      return
+    }
+    ship.shipState = 'waiting-at-asteroid'
+    ship.pushToStore()
+  }
+
   /** Release a ship from its current position (WI 758): return to base if full/fuel-marginal,
    *  else loiter in place — go idle and coast on its orbit, a cheap nearby-work candidate. */
   private returnOrLoiter(ship: Ship): void {
@@ -1335,6 +1351,16 @@ export class SpaceScene extends Phaser.Scene {
     for (const ship of this.ships) {
       if (ship.shipState !== 'idle') continue
       if (Phaser.Math.Distance.Between(ship.x, ship.y, this.base.x, this.base.y) <= PROXIMITY_BASE_RADIUS) continue
+      if (this.shipShouldReturnToBase(ship)) this.departShipForBase(ship)
+    }
+
+    // WI 789 stranding guard: a hauler loitering at an asteroid to fill its remaining net slot(s)
+    // drains RCS/thruster and drifts while it waits, so its return leg can go unaffordable before
+    // the next net arrives. Re-check reachability each dispatch tick and send it home (even with a
+    // partial load) once full or fuel-marginal. Skip ships mid attach/collect maneuver.
+    for (const ship of this.ships) {
+      if (ship.shipState !== 'waiting-at-asteroid') continue
+      if (this.shipAttachManeuver.has(ship.id)) continue
       if (this.shipShouldReturnToBase(ship)) this.departShipForBase(ship)
     }
 
@@ -3685,7 +3711,9 @@ export class SpaceScene extends Phaser.Scene {
         }
       } else if (miner.state === 'mining' || miner.state === 'ejecting-net') {
         const fullNets = miner.tetheredNetIds.filter(id => this.cargoNetMap.get(id)?.state === 'full-tethered')
-        if (fullNets.length > 0) this.beginCollecting(waitingShip, miner)
+        // WI 789: the miner keeps producing, so after collecting, loiter here to fill the remaining
+        // slot(s) rather than departing after the first net (unless now full or fuel-marginal).
+        if (fullNets.length > 0) this.beginCollecting(waitingShip, miner, () => this.collectFromProducingMinerComplete(waitingShip))
       }
     }
 

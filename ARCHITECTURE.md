@@ -520,6 +520,16 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
       `returnOrLoiter` rather than eagerly departing. Emergency returns (out-of-fuel,
       attach-exhaustion, full-at-attach) are unchanged direct returns. (Subsumes WI 489 collect
       + WI 545 return-full.)
+   e. **Loiter to fill both net slots (WI 789):** after a hauler collects a net from a *still-
+      producing* miner (`mining`/`ejecting-net`), the collect completion
+      (`collectFromProducingMinerComplete`) keeps it parked (`waiting-at-asteroid`) to fill its
+      remaining slot(s) instead of departing after the first net — heading home only when full or
+      when `shipShouldReturnToBase` holds. Because waiting drains RCS/thruster and drifts, the
+      return-policy pass also runs the same `shipShouldReturnToBase` check over loitering
+      `waiting-at-asteroid` haulers each dispatch tick (skipping any mid attach/collect maneuver),
+      so extended loiter cannot strand them. Only the producing-miner completion loiters; net-
+      starved / resupply / recovery / depleted-asteroid completions still depart. Preemption of a
+      loitering hauler is intentionally not added (WI 757 stays scoped to early transit).
 3. Carrier arrives within MINER_DEPLOY_PROXIMITY → performDeploy(): tween miner to
    asteroid; fulfillDesignation() (→ 'fulfilled'); beginAttachAttempt()
    (ATTACH_FAILURE_PROB, up to ATTACH_MAX_RETRIES; condition raises fail chance,
