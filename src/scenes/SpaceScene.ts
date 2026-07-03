@@ -899,7 +899,7 @@ export class SpaceScene extends Phaser.Scene {
   }
 
   private lastStationUsageKey = ''
-  private debugMode = true // F9 toggles dev invariant checks + entity overlay
+  private debugMode = false // off by default (WI 793); F9 toggles dev invariant checks + entity overlay
   private debugLabels: Map<string, Phaser.GameObjects.Text> = new Map() // per-entity debug text
   private lastNoFitTargets: Set<string> = new Set() // open-task targets with no feasible ship (WI 759 overlay)
   // No-frozen-entity sweep (WI 627): last sampled positions of visible entities + the

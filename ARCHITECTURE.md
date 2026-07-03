@@ -610,7 +610,7 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
   autominers hold a large battery (mining/beaconing drain) and an RCS tank
   (attaching). Recharge is the priced electricity sink; parked fleet draws nothing
   (idle-cost guarantee).
-- **Dev tooling** (F9, default on in development): a per-tick **invariant sweep**
+- **Dev tooling** (F9 toggle, **off by default** — WI 793): a per-tick **invariant sweep**
   (`checkInvariants`, end of autoDispatch) logs structural violations at their
   origin — including the **dispatch invariants** (WI 759: no-unnecessary-idleness,
   no-stranding via `dispatchInvariants`) — and a **debug overlay** (`updateDebugOverlay`)
