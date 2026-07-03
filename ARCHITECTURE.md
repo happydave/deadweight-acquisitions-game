@@ -207,8 +207,12 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     cap — lands exactly, so parked/docked tracking of the orbiting body is unchanged. The maneuver
     executor and WI 758 reservation timing are untouched.
   - Station: **docks are effectively infinite** — a returning hauler always docks at
-    a free owned dock (no fee) else a public dock (fee, unlimited, stacked); a ship
-    carries `dockIsPublic` and `chargeDockFee(isPublic)` charges accordingly. The dock is
+    a free owned dock (no fee) else a public dock (fee, unlimited); a ship
+    carries `dockIsPublic` and `chargeDockFee(isPublic)` charges accordingly. **Public overflow
+    spreads (WI 792):** `chooseDock` places a public hauler on the least-loaded free ring position
+    `[ownedDockCount .. SERVICE_SLOT_COUNT-1]` (ties → lowest), from a per-ring public-load count
+    `assignDockSlot` derives from live `dockIsPublic` ships — so public haulers distribute around the
+    ring instead of stacking on one position (they only stack once positions run out). The dock is
     reserved **on arrival** (`assignDockSlot` in the `begin-unloading` handler), not at
     departure (WI 758 late reservation), so an owned dock never sits reserved during transit;
     `unload-complete` releases it. Owned

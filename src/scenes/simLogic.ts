@@ -32,20 +32,35 @@ export interface DockChoice {
 }
 
 /**
- * Chooses a dock for a returning hauler: the first free owned dock (no fee) if
- * one exists, otherwise a public dock (fee). Public docks are unlimited and stack
- * on a single ring position. `slotOccupied[i]` is the occupancy of owned dock i;
- * `publicFallbackMax` clamps the public visual index.
+ * Chooses a dock for a returning hauler: the first free owned dock (no fee) if one exists,
+ * otherwise a public dock (fee). Public docks are unlimited but now **spread** across the free ring
+ * positions `[min(ownedDockCount, publicFallbackMax) .. publicFallbackMax]` (disjoint from the owned
+ * positions) rather than stacking on one — the returning hauler is placed on the least-loaded public
+ * position, ties broken by lowest index (WI 792). `slotOccupied[i]` is the occupancy of owned dock
+ * i; `publicFallbackMax` clamps the public visual index; `publicLoad[index]` is the number of public
+ * ships currently on ring position `index` (missing entries count as zero, reproducing the prior
+ * single-index fallback when no occupancy is supplied).
  */
 export function chooseDock(
   ownedDockCount: number,
   slotOccupied: readonly boolean[],
   publicFallbackMax: number,
+  publicLoad: readonly number[] = [],
 ): DockChoice {
   for (let i = 0; i < ownedDockCount; i++) {
     if (!slotOccupied[i]) return { index: i, isPublic: false }
   }
-  return { index: Math.min(ownedDockCount, publicFallbackMax), isPublic: true }
+  const lo = Math.min(ownedDockCount, publicFallbackMax)
+  let bestIndex = lo
+  let bestLoad = publicLoad[lo] ?? 0
+  for (let i = lo + 1; i <= publicFallbackMax; i++) {
+    const load = publicLoad[i] ?? 0
+    if (load < bestLoad) {
+      bestLoad = load
+      bestIndex = i
+    }
+  }
+  return { index: bestIndex, isPublic: true }
 }
 
 /**

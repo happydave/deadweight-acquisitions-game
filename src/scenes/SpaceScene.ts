@@ -911,10 +911,17 @@ export class SpaceScene extends Phaser.Scene {
   // owned dock (no fee) if available, otherwise a public dock (fee, unlimited,
   // ships stack on a public dock-ring position). Never returns null.
   private assignDockSlot(ship: Ship): SlotPosition {
+    // Per-ring public occupancy (WI 792): count public ships currently docked at each ring
+    // position so chooseDock spreads this arrival onto the least-loaded one instead of stacking.
+    const publicLoad = Array(SERVICE_SLOT_COUNT).fill(0)
+    for (const s of this.ships) {
+      if (s.dockIsPublic && s.dockSlotIndex !== null) publicLoad[s.dockSlotIndex]++
+    }
     const choice = chooseDock(
       this.base.ownedDockCount,
       this.slotOccupants.map(o => o !== null),
       SERVICE_SLOT_COUNT - 1,
+      publicLoad,
     )
     ship.dockSlotIndex = choice.index
     ship.dockIsPublic = choice.isPublic

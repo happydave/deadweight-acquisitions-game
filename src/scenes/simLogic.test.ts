@@ -55,6 +55,40 @@ describe('chooseDock', () => {
   it('clamps the public index to the fallback max', () => {
     expect(chooseDock(6, [true, true, true, true, true, true], 5)).toEqual({ index: 5, isPublic: true })
   })
+
+  // WI 792: public overflow spreads across the free ring positions [ownedDockCount..max].
+  it('places a public hauler on the least-loaded public position', () => {
+    // owned docks 0,1 full; public range [2..5]; position 2 has one ship, 3 has two → pick 4.
+    const load = [0, 0, 1, 2, 0, 0]
+    expect(chooseDock(2, [true, true], 5, load)).toEqual({ index: 4, isPublic: true })
+  })
+
+  it('breaks ties by lowest public index', () => {
+    const load = [0, 0, 1, 1, 1, 1] // positions 2..5 equally loaded → lowest (2)
+    expect(chooseDock(2, [true, true], 5, load)).toEqual({ index: 2, isPublic: true })
+  })
+
+  it('spreads sequential public arrivals across positions (caller updates the load)', () => {
+    const load = [0, 0, 0, 0, 0, 0]
+    const picks: number[] = []
+    for (let n = 0; n < 4; n++) {
+      const c = chooseDock(2, [true, true], 5, load)
+      picks.push(c.index)
+      load[c.index]++ // caller marks the newly-docked public ship
+    }
+    expect(picks).toEqual([2, 3, 4, 5]) // one per free public position, not all on 2
+  })
+
+  it('with no owned docks, spreads across the whole ring', () => {
+    const load = [0, 0, 0, 0, 0, 0]
+    expect(chooseDock(0, [], 5, load)).toEqual({ index: 0, isPublic: true })
+    load[0]++
+    expect(chooseDock(0, [], 5, load)).toEqual({ index: 1, isPublic: true })
+  })
+
+  it('missing load entries reproduce the prior single-index fallback', () => {
+    expect(chooseDock(2, [true, true], 5)).toEqual({ index: 2, isPublic: true })
+  })
 })
 
 // ── shouldReleaseWaitingHauler ─────────────────────────────────────────────
