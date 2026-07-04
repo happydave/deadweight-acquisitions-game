@@ -502,6 +502,13 @@ export class Ship extends Phaser.GameObjects.Sprite {
     return true
   }
 
+  /** Sets the hull heading (degrees) directly and updates the rendered angle. Used by scripted
+   *  sequences (WI 745 deploy choreography) that drive the transform outside normal steering. */
+  setHeadingDeg(deg: number): void {
+    this.heading = Phaser.Math.Angle.WrapDegrees(deg)
+    this.setAngle(this.heading + this.artAngleOffset)
+  }
+
   /** Rotates `heading` toward `targetDeg` by at most `MANEUVER_ROTATE_RATE·dt` (RCS turn). */
   private rotateHeadingToward(targetDeg: number, dt: number): void {
     const diff = Phaser.Math.Angle.ShortestBetween(this.heading, targetDeg) // degrees, [-180,180]

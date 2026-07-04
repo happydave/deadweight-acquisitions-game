@@ -113,6 +113,7 @@ import {
   MINER_LEG_WIDTH,
 } from '../world/minerRig'
 import { stepToward, SHIP_SETTLE_SPEED } from '../world/arrivalSettle'
+import { deployTransform, DEPLOY_SEQ_DURATION } from '../world/deployChoreography'
 import { infrastructure } from '../state/infrastructureStore'
 import type { LeverKey } from '../entities/Base'
 import { createRng } from '../world/rng'
@@ -207,6 +208,10 @@ export class SpaceScene extends Phaser.Scene {
   private shipNetRecoveryTargets: Map<string, string> = new Map()
   // Ships currently performing the timed attach/recovery maneuver (one-shot guard).
   private shipAttachManeuver: Map<string, number> = new Map() // shipId -> maneuver start (ms)
+  // WI 745: ships mid deploy-delivery choreography. shipId -> { start ms, inward angle (rad,
+  // toward the asteroid at deploy start) }. Transient (not persisted); drives the scripted
+  // offset/heading layered on the parked orbit point, and guards return/collect while it runs.
+  private shipDeploySeq: Map<string, { start: number; inward: number }> = new Map()
   // asteroidId -> scene time (ms) until which the asteroid is undeployable after an
   // attach-retry exhaustion. Transient (not persisted). See ATTACH_COOLDOWN_MS.
   private attachCooldowns: Map<string, number> = new Map()
@@ -1024,6 +1029,10 @@ export class SpaceScene extends Phaser.Scene {
   }
 
   private departShipForBase(ship: Ship): void {
+    // WI 745: any in-flight deploy choreography is over once the ship leaves for base — drop the
+    // transient so it can't linger and block future return/collect (defensive; the normal path
+    // auto-clears when the sequence finishes).
+    this.shipDeploySeq.delete(ship.id)
     // Late dock reservation (WI 758): travel to the base now; a dock is reserved only on arrival
     // (in the begin-unloading handler), so an owned dock never sits reserved during the transit.
     ship.departForBase()
@@ -1387,7 +1396,7 @@ export class SpaceScene extends Phaser.Scene {
     // partial load) once full or fuel-marginal. Skip ships mid attach/collect maneuver.
     for (const ship of this.ships) {
       if (ship.shipState !== 'waiting-at-asteroid') continue
-      if (this.shipAttachManeuver.has(ship.id)) continue
+      if (this.shipAttachManeuver.has(ship.id) || this.shipDeploySeq.has(ship.id)) continue
       if (this.shipShouldReturnToBase(ship)) this.departShipForBase(ship)
     }
 
@@ -1396,7 +1405,7 @@ export class SpaceScene extends Phaser.Scene {
     // there are no collectable nets) — they would otherwise wait forever.
     for (const ship of this.ships) {
       if (ship.shipState !== 'waiting-at-asteroid' || !ship.asteroidTarget) continue
-      if (this.shipAttachManeuver.has(ship.id)) continue // mid attach maneuver
+      if (this.shipAttachManeuver.has(ship.id) || this.shipDeploySeq.has(ship.id)) continue // mid attach/deploy maneuver
       const aId = ship.asteroidTarget.id
       const asteroidGone = !this.asteroidMap.has(aId)
       const hasActionableMiner = this.autoMiners.some(
@@ -2701,6 +2710,14 @@ export class SpaceScene extends Phaser.Scene {
       },
     })
 
+    // WI 745: play the scripted delivery choreography (lunge → aside → flip → settle) on the
+    // hauler, layered on its parked orbit point, while the miner tween (above) smacks in. The
+    // inward direction is captured now, toward the asteroid centre.
+    this.shipDeploySeq.set(ship.id, {
+      start: this.time.now,
+      inward: Math.atan2(asteroid.y - ship.y, asteroid.x - ship.x),
+    })
+
     ship.shipState = 'waiting-at-asteroid'
     ship.pushToStore()
   }
@@ -3741,8 +3758,9 @@ export class SpaceScene extends Phaser.Scene {
       )
       if (!waitingShip) continue
 
-      // Skip while this ship is mid attach maneuver (one-shot guard set below).
-      if (this.shipAttachManeuver.has(waitingShip.id)) continue
+      // Skip while this ship is mid attach maneuver (one-shot guard set below) or mid deploy
+      // choreography (WI 745) — don't start a collect/resupply before the delivery finishes.
+      if (this.shipAttachManeuver.has(waitingShip.id) || this.shipDeploySeq.has(waitingShip.id)) continue
 
       // Attachment-time capacity check: ship must have at least one free medium slot before
       // attempting any collection or recovery. If full, depart immediately so a capable ship
@@ -3795,7 +3813,17 @@ export class SpaceScene extends Phaser.Scene {
     this.drawMinerRig()
     this.drawTethers()
 
+    // WI 745: expire any deploy-choreography transient past its duration, so a ship whose asteroid
+    // vanished mid-sequence (never reaching the auto-clear in the orbit branch) can't stay flagged
+    // — and blocked from return/collect — forever.
+    for (const [id, seq] of this.shipDeploySeq) {
+      if (this.time.now - seq.start >= DEPLOY_SEQ_DURATION * 1000) this.shipDeploySeq.delete(id)
+    }
+
     for (const ship of this.ships) {
+      // WI 745: set when the deploy choreography is driving this ship's transform this frame, so
+      // normal steering is skipped (the scripted offset owns the position/heading).
+      let deployScripted = false
       // Keep ship target locked to orbiting asteroid
       if (ship.shipState === 'traveling-to-asteroid' && ship.asteroidTarget) {
         ship.target = { x: ship.asteroidTarget.x, y: ship.asteroidTarget.y }
@@ -3815,12 +3843,21 @@ export class SpaceScene extends Phaser.Scene {
           ship.waitOrbitalAngle = Math.atan2(ship.y - ast.y, ship.x - ast.x)
         }
         ship.waitOrbitalAngle += SHIP_PARK_ORBIT_RATE * dt
-        this.settlePin(
-          ship,
-          ast.x + Math.cos(ship.waitOrbitalAngle) * SHIP_PARK_RADIUS,
-          ast.y + Math.sin(ship.waitOrbitalAngle) * SHIP_PARK_RADIUS,
-          dt,
-        )
+        const orbitX = ast.x + Math.cos(ship.waitOrbitalAngle) * SHIP_PARK_RADIUS
+        const orbitY = ast.y + Math.sin(ship.waitOrbitalAngle) * SHIP_PARK_RADIUS
+        const seq = this.shipDeploySeq.get(ship.id)
+        if (seq !== undefined) {
+          // WI 745: layer the scripted deploy delivery on the parked orbit point (feedback-free —
+          // the base is the asteroid-relative orbit point, not ship.x). Skip normal steering while
+          // scripted so nothing fights the transform.
+          const t = deployTransform((this.time.now - seq.start) / 1000, seq.inward)
+          ship.setPosition(orbitX + t.dx, orbitY + t.dy)
+          ship.setHeadingDeg(t.headingDeg)
+          deployScripted = true
+          if (t.done) this.shipDeploySeq.delete(ship.id)
+        } else {
+          this.settlePin(ship, orbitX, orbitY, dt)
+        }
       // Orbit free-orbiting miner while collecting its nets
       } else if (ship.minerTarget && ship.shipState === 'collecting-nets') {
         const m = ship.minerTarget
@@ -3852,7 +3889,7 @@ export class SpaceScene extends Phaser.Scene {
       // parked hull cruises at multiplier 1 (no looming). (Review Finding C.)
       ship.speedMultiplier = ship.isThrusting() ? this.computeSpeedMultiplier(ship) : 1
       ship.setFlybyScale(flybyScale(ship.speedMultiplier, PROXIMITY_MIN_SPEED, SHIP_FLYBY_MAX_SCALE))
-      ship.updateSteering(dt)
+      if (!deployScripted) ship.updateSteering(dt) // WI 745: scripted deploy owns the transform
       ship.updateThrusters(dt)
       // Gradual dock refuel/recharge (WI 629); then push every frame so the selected
       // ship's fuel/RCS/battery meters animate smoothly (pushToStore no-ops if unselected).

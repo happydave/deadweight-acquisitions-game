@@ -575,6 +575,14 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
    (ATTACH_FAILURE_PROB, up to ATTACH_MAX_RETRIES; condition raises fail chance,
    below threshold a catastrophic-loss roll). On success: state 'mining'. On
    exhaustion: hauler returns to base, the asteroid gets an ATTACH_COOLDOWN_MS.
+   - **Deploy choreography (WI 745):** performDeploy also starts a transient `shipDeploySeq`
+     entry. While it runs (~`DEPLOY_SEQ_DURATION`), the waiting-at-asteroid orbit-pin layers the
+     pure `world/deployChoreography.deployTransform` offset + `Ship.setHeadingDeg` on the parked
+     orbit point (feedback-free — base is the asteroid-relative orbit point) — a scripted
+     lunge → aside → flip → settle delivery — and skips `updateSteering` for that ship. The
+     miner tween smacks in concurrently; the attach outcome is unchanged. The transient auto-
+     clears on completion, on `departShipForBase`, and via a per-frame duration expiry; guards at
+     the return/collect sites skip a ship mid-sequence. No physics-law change; no schema.
 4. AutoMiner.updateMining(dt, asteroid): extracts MINER_RATE; ejects a CargoNet at
    NET_CAPACITY (→ tethered); drains battery (≤20% begins beaconing while mining;
    ≤10% stops mining; 0 → 'dark'); depletion → 'standby-beaconing'.
