@@ -69,39 +69,68 @@ export function conditionPenaltyFraction(condition: number): number {
   return (CONDITION_GRACE_THRESHOLD - condition) / (CONDITION_GRACE_THRESHOLD - CONDITION_CAP_THRESHOLD)
 }
 
+// WI 801 stage 1 (WI 804): the AutoMiner reads as a spider/octopus miner — a central
+// drill/crusher head ringed by leg-root nubs — instead of the old diamond. Stage 1 is a
+// static, drop-in single-Image silhouette; the articulated legs (WI 805), state poses
+// (WI 806), and shedding (WI 807) build on this body, and final art comes from the
+// asset-harness pass (WI 808). The silhouette is radially symmetric so it does not appear to
+// face the wrong way before per-state facing/grip exists (the sprite is not rotated yet).
 export function generateAutoMinerTexture(scene: Phaser.Scene): void {
   if (scene.textures.exists(MINER_TEXTURE_KEY)) return
-  const w = 14
-  const h = 14
+  const w = 22
+  const h = 22
   const cx = w / 2
   const cy = h / 2
-  const r = 5
+  const bodyColor = 0x3a5570
+  const legColor = 0x2f4560
+  const brightColor = 0x88ccee
+  const outlineColor = 0xaaddee
   const gfx = scene.make.graphics({ x: 0, y: 0 })
-  // Diamond body
-  gfx.fillStyle(0x3a5570, 1)
-  gfx.fillPoints(
-    [
-      { x: cx, y: cy - r },
-      { x: cx + r, y: cy },
-      { x: cx, y: cy + r },
-      { x: cx - r, y: cy },
-    ],
-    true,
-  )
-  // Bright center
-  gfx.fillStyle(0x88ccee, 0.9)
-  gfx.fillRect(cx - 2, cy - 2, 4, 4)
-  // Outline
-  gfx.lineStyle(1, 0xaaddee, 0.9)
-  gfx.strokePoints(
-    [
-      { x: cx, y: cy - r },
-      { x: cx + r, y: cy },
-      { x: cx, y: cy + r },
-      { x: cx - r, y: cy },
-    ],
-    true,
-  )
+
+  // Eight tapered leg-root nubs radiating on all sides (full articulated legs = WI 805).
+  const legCount = 8
+  const legInner = 3
+  const legOuter = 10
+  const legHalfWidth = 1.5
+  gfx.fillStyle(legColor, 1)
+  for (let i = 0; i < legCount; i++) {
+    const a = (i / legCount) * Math.PI * 2
+    const px = -Math.sin(a)
+    const py = Math.cos(a)
+    const rootX = cx + Math.cos(a) * legInner
+    const rootY = cy + Math.sin(a) * legInner
+    const tipX = cx + Math.cos(a) * legOuter
+    const tipY = cy + Math.sin(a) * legOuter
+    gfx.fillTriangle(
+      rootX + px * legHalfWidth,
+      rootY + py * legHalfWidth,
+      rootX - px * legHalfWidth,
+      rootY - py * legHalfWidth,
+      tipX,
+      tipY,
+    )
+  }
+
+  // Hexagonal body hub.
+  const bodyR = 5.5
+  const hex: { x: number; y: number }[] = []
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 - Math.PI / 2
+    hex.push({ x: cx + Math.cos(a) * bodyR, y: cy + Math.sin(a) * bodyR })
+  }
+  gfx.fillStyle(bodyColor, 1)
+  gfx.fillPoints(hex, true)
+  gfx.lineStyle(1, outlineColor, 0.9)
+  gfx.strokePoints(hex, true)
+
+  // Central drill/crusher head: bright core with a small highlight.
+  gfx.fillStyle(brightColor, 0.95)
+  gfx.fillCircle(cx, cy, 3)
+  gfx.lineStyle(1, outlineColor, 0.9)
+  gfx.strokeCircle(cx, cy, 3)
+  gfx.fillStyle(0xcce0f0, 0.9)
+  gfx.fillCircle(cx - 0.8, cy - 0.8, 1)
+
   gfx.generateTexture(MINER_TEXTURE_KEY, w, h)
   gfx.destroy()
 }

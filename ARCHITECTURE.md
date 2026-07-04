@@ -174,6 +174,11 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
   - Constants: `SHIP_SPEED=180`, `UNLOAD_DURATION=3s`, `ATTACHMENT_UNLOAD_DURATION=1.5s` (per item), `HAULER_ATTACH_MANEUVER_MS=1500`, fuel/RCS/battery rates, `CARGO_CAPACITY_TIERS=[200,350,550,800]`
 
 - **AutoMiner** `/src/entities/AutoMiner.ts` — `Phaser.GameObjects.Image`
+  - Appearance (WI 804, 801 stage 1): renders as a procedural **spider-miner silhouette** —
+    central drill/crusher core, hex body hub, and eight radiating leg-root nubs — built once in
+    `generateAutoMinerTexture` (22×22, `MINER_TEXTURE_KEY`), replacing the old diamond. Radially
+    symmetric on purpose (the sprite is not rotated yet); articulated legs, state poses, shedding,
+    and final art are the later 801 stages (WI 805–808).
   - Inputs: `updateMining(dt, asteroid)` call from SpaceScene when state is `'mining'`
   - Outputs: `selectedAutoMiner` store; emits `'net-ejected'` (CargoNet instance), `'beacon-emitted'` ({id, x, y})
   - State machine: `in-transit` → `deploying` → `attaching` → `mining` → `ejecting-net` → `mining` | `net-starved`; also `standby-beaconing` (asteroid depleted, or battery ≤10% — a mining miner starts beaconing at ≤20% while still working, then stops mining at ≤10%), `drifting` (attach retry), `stuck` (retries exhausted with no free slot to recover into; with a free slot the miner is recovered to `in-transit` instead and its asteroid enters an attach cooldown — see `ATTACH_COOLDOWN_MS`), `dark` (battery exhausted — beacon silent, recoverable by manual dispatch). `beaconReason` (`depleted` | `low-battery` | `stuck`) records why the miner is advertising.
