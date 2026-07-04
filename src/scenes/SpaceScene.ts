@@ -104,6 +104,12 @@ import { getPrice } from '../world/pricingSeam'
 import { flybyScale, asteroidProximityRadius, keplerianRate, toCartesian, fromCartesian, planTrip, planManeuverLeg, type OrbitalElements } from '../world/movement'
 import { effectivePrice } from '../world/infrastructure'
 import { attachDrawPos, attachOffsetVec, bearingTo } from '../world/minerAttach'
+import {
+  defaultRigPose,
+  shouldDrawLegs,
+  MINER_LEG_COLOR,
+  MINER_LEG_WIDTH,
+} from '../world/minerRig'
 import { stepToward, SHIP_SETTLE_SPEED } from '../world/arrivalSettle'
 import { infrastructure } from '../state/infrastructureStore'
 import type { LeverKey } from '../entities/Base'
@@ -208,6 +214,9 @@ export class SpaceScene extends Phaser.Scene {
   private selectedAutoMinerEntity: AutoMiner | null = null
   private selectedCargoNetEntity: CargoNet | null = null
   private tetherGfx: Phaser.GameObjects.Graphics | null = null
+  // WI 805: presentation-only articulated legs drawn around each visible miner each frame. One
+  // pooled Graphics, created in create() before any dynamic miner so legs render behind bodies.
+  private minerRigGfx: Phaser.GameObjects.Graphics | null = null
   private selectionRing: Phaser.GameObjects.Graphics | null = null
   private cursors!: Phaser.Types.Input.Keyboard.CursorKeys
   private wasd!: {
@@ -271,6 +280,7 @@ export class SpaceScene extends Phaser.Scene {
     generateAutoMinerTexture(this)
     generateCargoNetTexture(this)
     this.tetherGfx = this.add.graphics()
+    this.minerRigGfx = this.add.graphics()
 
     const save = GameSaveService.load()
     if (save !== null) {
@@ -2021,6 +2031,30 @@ export class SpaceScene extends Phaser.Scene {
     this.departShipForBase(ship)
   }
 
+  // WI 805: draw each visible miner's articulated legs (default pose) on the pooled rig
+  // Graphics. Presentation only — poses come from the pure world/minerRig helper; LOD skips
+  // off-screen / zoomed-out / hidden miners so a busy field stays cheap. Called from update()
+  // inside the WI 794 help-pause region, so the legs freeze with the sim.
+  private drawMinerRig(): void {
+    if (!this.minerRigGfx) return
+    const gfx = this.minerRigGfx
+    gfx.clear()
+    const cam = this.cameras.main
+    const zoom = cam.zoom
+    const view = cam.worldView
+    gfx.lineStyle(MINER_LEG_WIDTH, MINER_LEG_COLOR, 1)
+    for (const miner of this.autoMiners) {
+      if (!shouldDrawLegs(miner.visible, zoom, view, miner.x, miner.y)) continue
+      for (const leg of defaultRigPose(miner.x, miner.y)) {
+        const p = leg.points
+        gfx.beginPath()
+        gfx.moveTo(p[0].x, p[0].y)
+        for (let i = 1; i < p.length; i++) gfx.lineTo(p[i].x, p[i].y)
+        gfx.strokePath()
+      }
+    }
+  }
+
   private drawTethers(): void {
     if (!this.tetherGfx) return
     this.tetherGfx.clear()
@@ -3751,6 +3785,7 @@ export class SpaceScene extends Phaser.Scene {
       }
     }
 
+    this.drawMinerRig()
     this.drawTethers()
 
     for (const ship of this.ships) {
