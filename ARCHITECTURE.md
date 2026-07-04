@@ -201,8 +201,15 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     render as a short root stub; the `condition` arg to `rigPose` defaults to full health so the
     805/806 rig is unchanged at `condition = 1`. F9 shows `L<count>`. The two condition
     thresholds moved to `state/entityConstants` (WI 774 pattern) so the Phaser-free rig can
-    source them. The **hauled-on-hull** pose is deferred to WI 811 (paired with WI 745); final
-    art WI 808.
+    source them.
+  - Hauled-on-hull (WI 811, 801 stage 3): a carried (`in-transit`) miner in a hauler's
+    attachment-point slot is placed on that ship's hull by `SpaceScene.positionCarriedMiners()`
+    (each frame, offset behind the ship centre, made visible), with a `hauled` pose whose orient
+    is the ship heading (recorded in `haulOrientByMiner`), so its legs trail limp behind travel.
+    Reads the ship transform only — WI 745 owns it. `positionCarriedMiners` also safety-hides any
+    in-transit miner not currently on a hull; deploy (`setVisible(true)`+tween) and store
+    (`station-stored`+`setVisible(false)`) own the exit transitions. The slot marker is augmented,
+    not replaced. No schema. Final art is WI 808.
   - Inputs: `updateMining(dt, asteroid)` call from SpaceScene when state is `'mining'`
   - Outputs: `selectedAutoMiner` store; emits `'net-ejected'` (CargoNet instance), `'beacon-emitted'` ({id, x, y})
   - State machine: `in-transit` → `deploying` → `attaching` → `mining` → `ejecting-net` → `mining` | `net-starved`; also `standby-beaconing` (asteroid depleted, or battery ≤10% — a mining miner starts beaconing at ≤20% while still working, then stops mining at ≤10%), `drifting` (attach retry), `stuck` (retries exhausted with no free slot to recover into; with a free slot the miner is recovered to `in-transit` instead and its asteroid enters an attach cooldown — see `ATTACH_COOLDOWN_MS`), `dark` (battery exhausted — beacon silent, recoverable by manual dispatch). `beaconReason` (`depleted` | `low-battery` | `stuck`) records why the miner is advertising.

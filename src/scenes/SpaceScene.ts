@@ -224,6 +224,9 @@ export class SpaceScene extends Phaser.Scene {
   // WI 805: presentation-only articulated legs drawn around each visible miner each frame. One
   // pooled Graphics, created in create() before any dynamic miner so legs render behind bodies.
   private minerRigGfx: Phaser.GameObjects.Graphics | null = null
+  // WI 811: heading (radians) of the hauler each carried (in-transit) miner clings to, so the
+  // rig draws its `hauled` legs trailing behind travel. Rebuilt each frame; transient.
+  private haulOrientByMiner: Map<string, number> = new Map()
   private selectionRing: Phaser.GameObjects.Graphics | null = null
   private cursors!: Phaser.Types.Input.Keyboard.CursorKeys
   private wasd!: {
@@ -2044,6 +2047,36 @@ export class SpaceScene extends Phaser.Scene {
     this.departShipForBase(ship)
   }
 
+  // WI 811: place each carried (in-transit) miner on its hauler's hull with legs trailing, and
+  // hide any in-transit miner that is not currently carried. Presentation only — reads the ship
+  // transform (WI 745 owns it), never moves the ship. Runs each frame before drawMinerRig, which
+  // then draws the `hauled` legs oriented by the recorded ship heading.
+  private positionCarriedMiners(): void {
+    this.haulOrientByMiner.clear()
+    const carried = new Set<string>()
+    const HAULED_HULL_OFFSET = 6 // world px behind the ship centre, so the miner reads as towed
+    for (const ship of this.ships) {
+      for (const ap of ship.attachmentPoints) {
+        if (ap.payload?.kind !== 'auto-miner') continue
+        const miner = this.autoMinerMap.get(ap.payload.minerId)
+        if (!miner || miner.state !== 'in-transit') continue
+        const headingRad = Phaser.Math.DegToRad(ship.heading)
+        miner.setPosition(
+          ship.x - Math.cos(headingRad) * HAULED_HULL_OFFSET,
+          ship.y - Math.sin(headingRad) * HAULED_HULL_OFFSET,
+        )
+        miner.setVisible(true)
+        this.haulOrientByMiner.set(miner.id, headingRad)
+        carried.add(miner.id)
+      }
+    }
+    // Safety: an in-transit miner not currently on a hull has no carrier to cling to — keep it
+    // hidden (deploy/store own the visible transitions; this only governs the transit window).
+    for (const miner of this.autoMiners) {
+      if (miner.state === 'in-transit' && !carried.has(miner.id) && miner.visible) miner.setVisible(false)
+    }
+  }
+
   // WI 805: draw each visible miner's articulated legs (default pose) on the pooled rig
   // Graphics. Presentation only — poses come from the pure world/minerRig helper; LOD skips
   // off-screen / zoomed-out / hidden miners so a busy field stays cheap. Called from update()
@@ -2059,9 +2092,11 @@ export class SpaceScene extends Phaser.Scene {
     for (const miner of this.autoMiners) {
       if (!shouldDrawLegs(miner.visible, zoom, view, miner.x, miner.y)) continue
       // WI 806: pose the legs to the miner's state (grip/reach/limp/folded/idle); gameClock
-      // drives the limp sway and is frozen by the help-pause. attachAngle orients the grip.
+      // drives the limp sway and is frozen by the help-pause. attachAngle orients the grip; a
+      // hauled miner orients by its hauler's heading instead (WI 811).
       const kind = stateToPoseKind(miner.state)
-      for (const leg of rigPose(miner.x, miner.y, kind, miner.attachAngle, this.gameClock, miner.condition)) {
+      const orient = kind === 'hauled' ? (this.haulOrientByMiner.get(miner.id) ?? miner.attachAngle) : miner.attachAngle
+      for (const leg of rigPose(miner.x, miner.y, kind, orient, this.gameClock, miner.condition)) {
         const p = leg.points
         gfx.beginPath()
         gfx.moveTo(p[0].x, p[0].y)
@@ -3810,6 +3845,7 @@ export class SpaceScene extends Phaser.Scene {
       }
     }
 
+    this.positionCarriedMiners()
     this.drawMinerRig()
     this.drawTethers()
 

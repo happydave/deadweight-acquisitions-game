@@ -118,7 +118,7 @@ describe('minerRig — state → pose mapping', () => {
     ['net-starved', 'reach'], ['standby-beaconing', 'reach'], ['stuck', 'reach'],
     ['drifting', 'limp'], ['dark', 'limp'],
     ['station-stored', 'folded'], ['station-repair', 'folded'],
-    ['in-transit', 'idle'], ['deploying', 'idle'],
+    ['in-transit', 'hauled'], ['deploying', 'idle'],
   ]
   it.each(cases)('maps %s → %s', (state, kind) => {
     expect(stateToPoseKind(state)).toBe(kind)
@@ -167,8 +167,16 @@ describe('minerRig — time behaviour', () => {
     expect(rigPose(0, 0, 'folded', null, 0)).toEqual(rigPose(0, 0, 'folded', null, 5))
   })
 
+  it('hauled: legs trail behind the heading (trailing side reaches past the leading side)', () => {
+    // orient/heading = 0 (moving +x) → behind travel is -x. Leg 4 points -x (a=π), leg 0 points +x.
+    const legs = rigPose(0, 0, 'hauled', 0, 0)
+    const trailingTip = dist0(legs[4].points[2])
+    const leadingTip = dist0(legs[0].points[2])
+    expect(trailingTip).toBeGreaterThan(leadingTip)
+  })
+
   it('every pose is deterministic and exactly translation-covariant', () => {
-    const kinds = ['idle', 'grip', 'reach', 'limp', 'folded'] as const
+    const kinds = ['idle', 'grip', 'reach', 'limp', 'folded', 'hauled'] as const
     const cx = 90.5
     const cy = -33.25
     for (const kind of kinds) {

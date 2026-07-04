@@ -58,7 +58,7 @@ export function legRootAngle(i: number, legCount: number = MINER_LEG_COUNT): num
 // WI 806: pose kinds and the per-state modulation of the idle leg build. Each kind scales the
 // segment reach and knee bend (and, for grip, an inward asymmetry; for limp, a time sway), so
 // every pose stays exactly translation-covariant and deterministic given its inputs.
-export type MinerPoseKind = 'idle' | 'grip' | 'reach' | 'limp' | 'folded'
+export type MinerPoseKind = 'idle' | 'grip' | 'reach' | 'limp' | 'folded' | 'hauled'
 
 /** How far the *reach* (agitated) pose extends legs vs idle. */
 export const REACH_EXTEND = 1.25
@@ -74,6 +74,9 @@ export const GRIP_ASYMMETRY = 0.35
 export const LIMP_SWAY_AMP = 2.5
 export const LIMP_SWAY_FREQ = 2.5
 export const LIMP_SWAY_PHASE = 0.8
+/** How much a carried (hauled) miner's trailing-side legs extend past the leading side — the
+ *  legs stream limp behind the direction of travel (WI 811). */
+export const HAUL_TRAIL = 0.4
 
 // WI 807: legs break off as condition drops and regrow on repair. Presence derives from the
 // persisted `condition` (no schema): all legs at/above the grace threshold, a symmetric floor
@@ -118,8 +121,10 @@ export function stateToPoseKind(state: AutoMinerState): MinerPoseKind {
     case 'station-stored':
     case 'station-repair':
       return 'folded'
+    case 'in-transit':
+      return 'hauled' // carried on a hauler hull, legs trailing (WI 811)
     default:
-      return 'idle' // in-transit / deploying (hidden; hauled-on-hull is WI 811)
+      return 'idle' // deploying (mid-tween to the surface) and any other
   }
 }
 
@@ -188,6 +193,17 @@ export function rigPose(
         seg2 *= LIMP_RETRACT
         bend = MINER_LEG_KNEE_BEND + LIMP_SWAY_AMP * Math.sin(time * LIMP_SWAY_FREQ + i * LIMP_SWAY_PHASE)
         break
+      case 'hauled': {
+        // Carried on a hull: the orient angle is the ship heading, so `inward` (heading + π)
+        // points behind travel. Legs on the trailing side stream out; the leading side pulls in,
+        // and all droop/sway limp (WI 811).
+        const align = Math.cos(a - inward) // +1 pointing behind travel, -1 leading
+        const g = LIMP_RETRACT + HAUL_TRAIL * Math.max(0, align)
+        seg1 *= g
+        seg2 *= g
+        bend = MINER_LEG_KNEE_BEND + LIMP_SWAY_AMP * 0.6 * Math.sin(time * LIMP_SWAY_FREQ + i * LIMP_SWAY_PHASE)
+        break
+      }
       case 'idle':
       default:
         break
