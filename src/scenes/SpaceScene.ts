@@ -103,7 +103,8 @@ import { GameSaveService } from '../services/GameSaveService'
 import { getPrice } from '../world/pricingSeam'
 import { flybyScale, asteroidProximityRadius, keplerianRate, toCartesian, fromCartesian, planTrip, planManeuverLeg, type OrbitalElements } from '../world/movement'
 import { effectivePrice } from '../world/infrastructure'
-import { attachDrawPos, attachOffsetVec, bearingTo } from '../world/minerAttach'
+import { attachOffsetVec, bearingTo, gripAnchor } from '../world/minerAttach'
+import { DEPTH_LEG_BACK, DEPTH_LEG_FRONT } from '../state/entityConstants'
 import {
   rigPose,
   stateToPoseKind,
@@ -222,9 +223,13 @@ export class SpaceScene extends Phaser.Scene {
   private selectedAutoMinerEntity: AutoMiner | null = null
   private selectedCargoNetEntity: CargoNet | null = null
   private tetherGfx: Phaser.GameObjects.Graphics | null = null
-  // WI 805: presentation-only articulated legs drawn around each visible miner each frame. One
-  // pooled Graphics, created in create() before any dynamic miner so legs render behind bodies.
+  // WI 805/819: presentation-only articulated legs drawn around each visible miner each frame.
+  // Two pooled layers for the WI 819 two-pass hug: `minerRigBackGfx` (behind asteroids) draws
+  // non-grip legs whole and the distal (knee→tip) of gripping legs; `minerRigFrontGfx` (above
+  // asteroids, below bodies) draws the proximal (root→knee) of gripping legs, connected to the
+  // body. Created in create() before any dynamic miner.
   private minerRigGfx: Phaser.GameObjects.Graphics | null = null
+  private minerRigFrontGfx: Phaser.GameObjects.Graphics | null = null
   // WI 811: heading (radians) of the hauler each carried (in-transit) miner clings to, so the
   // rig draws its `hauled` legs trailing behind travel. Rebuilt each frame; transient.
   private haulOrientByMiner: Map<string, number> = new Map()
@@ -292,6 +297,9 @@ export class SpaceScene extends Phaser.Scene {
     generateCargoNetTexture(this)
     this.tetherGfx = this.add.graphics()
     this.minerRigGfx = this.add.graphics()
+    this.minerRigGfx.setDepth(DEPTH_LEG_BACK)
+    this.minerRigFrontGfx = this.add.graphics()
+    this.minerRigFrontGfx.setDepth(DEPTH_LEG_FRONT)
 
     const save = GameSaveService.load()
     if (save !== null) {
@@ -412,7 +420,7 @@ export class SpaceScene extends Phaser.Scene {
       if (snap.asteroidId !== null) {
         const asteroid = this.asteroidMap.get(snap.asteroidId)
         if (asteroid) {
-          const pos = attachDrawPos(asteroid.x, asteroid.y, miner.attachAngle)
+          const pos = gripAnchor(asteroid.x, asteroid.y, miner.attachAngle, asteroid.displayWidth / 2)
           miner.setPosition(pos.x, pos.y)
           miner.setVisible(true)
         } else {
@@ -2083,13 +2091,23 @@ export class SpaceScene extends Phaser.Scene {
   // off-screen / zoomed-out / hidden miners so a busy field stays cheap. Called from update()
   // inside the WI 794 help-pause region, so the legs freeze with the sim.
   private drawMinerRig(): void {
-    if (!this.minerRigGfx) return
-    const gfx = this.minerRigGfx
-    gfx.clear()
+    if (!this.minerRigGfx || !this.minerRigFrontGfx) return
+    const back = this.minerRigGfx
+    const front = this.minerRigFrontGfx
+    back.clear()
+    front.clear()
     const cam = this.cameras.main
     const zoom = cam.zoom
     const view = cam.worldView
-    gfx.lineStyle(MINER_LEG_WIDTH, MINER_LEG_COLOR, 1)
+    back.lineStyle(MINER_LEG_WIDTH, MINER_LEG_COLOR, 1)
+    front.lineStyle(MINER_LEG_WIDTH, MINER_LEG_COLOR, 1)
+    const stroke = (gfx: Phaser.GameObjects.Graphics, pts: { x: number; y: number }[], from: number, to: number): void => {
+      if (to - from < 1) return
+      gfx.beginPath()
+      gfx.moveTo(pts[from].x, pts[from].y)
+      for (let i = from + 1; i <= to; i++) gfx.lineTo(pts[i].x, pts[i].y)
+      gfx.strokePath()
+    }
     for (const miner of this.autoMiners) {
       if (!shouldDrawLegs(miner.visible, zoom, view, miner.x, miner.y)) continue
       // WI 806: pose the legs to the miner's state (grip/reach/limp/folded/idle); gameClock
@@ -2097,7 +2115,7 @@ export class SpaceScene extends Phaser.Scene {
       // hauled miner orients by its hauler's heading instead (WI 811).
       const kind = stateToPoseKind(miner.state)
       const orient = kind === 'hauled' ? (this.haulOrientByMiner.get(miner.id) ?? miner.attachAngle) : miner.attachAngle
-      // WI 816: for a gripping miner, hand the poser the attached asteroid's centre + current
+      // WI 816/819: for a gripping miner, hand the poser the attached asteroid's centre + current
       // displayed radius so the legs wrap its rim; other states / a missing asteroid → null.
       let grip: AsteroidGrip | null = null
       if (kind === 'grip' && miner.asteroidId) {
@@ -2106,10 +2124,14 @@ export class SpaceScene extends Phaser.Scene {
       }
       for (const leg of rigPose(miner.x, miner.y, kind, orient, this.gameClock, miner.condition, grip)) {
         const p = leg.points
-        gfx.beginPath()
-        gfx.moveTo(p[0].x, p[0].y)
-        for (let i = 1; i < p.length; i++) gfx.lineTo(p[i].x, p[i].y)
-        gfx.strokePath()
+        if (grip && p.length === 3) {
+          // WI 819 two-pass: proximal (root→knee) in front of the rock, distal (knee→tip) behind.
+          stroke(front, p, 0, 1)
+          stroke(back, p, 1, 2)
+        } else {
+          // Non-grip poses (and shed stubs) draw whole on the back layer, as before.
+          stroke(back, p, 0, p.length - 1)
+        }
       }
     }
   }
@@ -2738,14 +2760,28 @@ export class SpaceScene extends Phaser.Scene {
       designationQueue.set([...this.designations])
     }
 
-    const dest = attachDrawPos(asteroid.x, asteroid.y, miner.attachAngle)
+    // WI 819: glide to the LIVE grip anchor of the (orbiting) asteroid rather than a fixed dest
+    // captured now, so the miner does not teleport on the deploy→attaching handoff or as the rock
+    // moves during the glide. Tween a progress value and lerp ship→current-anchor each frame.
+    const startX = miner.x
+    const startY = miner.y
+    const prog = { t: 0 }
     this.attachRetryCount.set(ship.id, ATTACH_MAX_RETRIES)
     this.tweens.add({
-      targets: miner,
-      x: dest.x,
-      y: dest.y,
+      targets: prog,
+      t: 1,
       duration: MINER_DEPLOY_DURATION_MS,
       ease: 'Power2',
+      onUpdate: () => {
+        const ast = this.asteroidMap.get(asteroid.id)
+        const dest = ast
+          ? gripAnchor(ast.x, ast.y, miner.attachAngle, ast.displayWidth / 2)
+          : { x: startX, y: startY }
+        miner.setPosition(
+          Phaser.Math.Linear(startX, dest.x, prog.t),
+          Phaser.Math.Linear(startY, dest.y, prog.t),
+        )
+      },
       onComplete: () => {
         miner.state = 'attaching'
         miner.pushToStore()
@@ -2830,7 +2866,7 @@ export class SpaceScene extends Phaser.Scene {
 
     if (remaining > 0) {
       this.time.delayedCall(ATTACH_RETRY_DELAY_MS, () => {
-        const pos = attachDrawPos(asteroid.x, asteroid.y, miner.attachAngle)
+        const pos = gripAnchor(asteroid.x, asteroid.y, miner.attachAngle, asteroid.displayWidth / 2)
         miner.setPosition(pos.x, pos.y)
         miner.state = 'attaching'
         miner.pushToStore()
@@ -3688,9 +3724,9 @@ export class SpaceScene extends Phaser.Scene {
       if (miner.asteroidId && deployedStates.has(miner.state)) {
         const asteroid = this.asteroidMap.get(miner.asteroidId)
         if (asteroid) {
-          // Keep the attached miner pinned to its first-contact surface side as the asteroid
-          // orbits (WI 787 — the stored attachAngle; null → legacy top).
-          const pos = attachDrawPos(asteroid.x, asteroid.y, miner.attachAngle)
+          // Keep the attached miner pinned as the asteroid orbits: WI 819 grip anchor (inset over
+          // the disk, toward the WI 787 approach side; null attachAngle → legacy top direction).
+          const pos = gripAnchor(asteroid.x, asteroid.y, miner.attachAngle, asteroid.displayWidth / 2)
           miner.setPosition(pos.x, pos.y)
         } else if (miner.freeOrbitalRadius === null) {
           // Asteroid gone without a free-orbit assigned (e.g. the load-time

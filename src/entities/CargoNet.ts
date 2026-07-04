@@ -3,6 +3,7 @@ import { nanoid } from 'nanoid'
 import { selectedCargoNet } from '../state/cargoNetStore'
 import type { ResourceType } from '../world/worldConfig'
 import { type Composition, dominantResource } from '../world/composition'
+import { DEPTH_NET } from '../state/entityConstants'
 
 export type CargoNetState = 'full-tethered' | 'in-transit' | 'unloading'
 
@@ -61,6 +62,8 @@ export class CargoNet extends Phaser.GameObjects.Image {
 
     scene.add.existing(this)
     this.setOrigin(0.5, 0.5)
+    // WI 819: keep nets above miner bodies (which were raised for the two-pass hug).
+    this.setDepth(DEPTH_NET)
     this.setInteractive()
     this.setVisible(true)
   }

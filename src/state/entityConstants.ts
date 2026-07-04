@@ -24,3 +24,13 @@ export const MINER_BATTERY_MAX = 200
 // the mining-penalty curve uses, without importing Phaser.
 export const CONDITION_GRACE_THRESHOLD = 0.7
 export const CONDITION_CAP_THRESHOLD = 0.3
+
+// WI 819 render depths for the miner two-pass hug. Asteroids/ships/base stay at the default
+// depth 0; the planet is at -10 (background). These insert the leg layers and re-raise the
+// miner body + cargo nets around that 0 band so a gripping miner's distal legs tuck behind the
+// rock (back < asteroid) while its proximal legs and body sit on top (front > asteroid, body >
+// front), and nets stay above the body as before.
+export const DEPTH_LEG_BACK = -1   // distal grip legs + all non-grip legs: behind asteroids
+export const DEPTH_LEG_FRONT = 0.5 // proximal grip legs: above asteroids, below the body
+export const DEPTH_MINER_BODY = 1  // miner body sprite: above its front legs
+export const DEPTH_NET = 2          // cargo nets: above miner bodies (unchanged relative order)

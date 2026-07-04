@@ -201,16 +201,28 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     pause), **folded** (station-stored/repair: tucked in), else **idle**. `rigPose(cx,cy,kind,
     attachAngle,time,condition)` applies them; `defaultRigPose` is the idle case. Facing is
     derived, not stored (the body stays un-rotated). F9 shows the pose kind per miner.
-  - Grip wrap (WI 816): when a `grip` miner is given its asteroid's geometry, its legs wrap the
-    rock instead of splaying. `drawMinerRig` passes the attached asteroid's centre + current
-    displayed radius (`asteroidMap` lookup → `{x, y, displayWidth/2}`) as the optional
-    `AsteroidGrip` arg to `rigPose`; each inward leg (`cos(rel) > 0` about the true M→A axis)
-    targets a point on the rim circle, fanning ±`spread` around the near point where
-    `spread ≈ WRAP_SPREAD_GAIN · legReach / R` (capped at `WRAP_MAX_SPREAD`), so smaller rocks
-    are wrapped further — the visual of the WI 746 size gate. A two-bar-IK knee bows outward
-    (concave over the rim); legs that can't reach brace at finite full extension. Pure and
-    time-free (grip stays deterministic/pause-stable); outward legs and every non-grip pose /
-    the no-geometry case fall back to the pre-816 splay. No schema change.
+  - Grip hug (WI 816 → reworked WI 819): a gripping miner **rests on** its asteroid and **all**
+    its legs wrap the rock with the distal segments tucked behind it.
+    - *Body anchor:* `world/minerAttach.gripAnchor(cx, cy, angle, radius)` places the body at the
+      asteroid centre + `min(MINER_ATTACH_OFFSET, R·MINER_GRIP_INSET_FRAC)` along `attachAngle`,
+      so it overlaps the disk while leaning toward the WI 787 approach side. The deploy glide,
+      the per-frame pin, restore, and attach-retry all use this one anchor (so no jump between
+      them).
+    - *Legs:* `drawMinerRig` passes the asteroid's centre + current `displayWidth/2` as the
+      optional `AsteroidGrip` to `rigPose`; **every** present leg targets a point just inside the
+      rim (`WRAP_TIP_FRAC·R`) in its own sector (bearing from the asteroid centre to the root),
+      with a `WRAP_TANGENT_TWIST` curl and a two-bar-IK knee bowed outward. Legs past reach brace
+      finitely (the WI 746 size gate). Pure/time-free; non-grip poses and the no-geometry case
+      fall back to the normal splay.
+    - *Two-pass depth (WI 819):* `drawMinerRig` uses two pooled layers — `minerRigGfx`
+      (`DEPTH_LEG_BACK`, behind asteroids: distal `knee→tip` of grip legs + all non-grip legs)
+      and `minerRigFrontGfx` (`DEPTH_LEG_FRONT`, above asteroids: proximal `root→knee` of grip
+      legs). With the body at `DEPTH_MINER_BODY` (above front legs) and nets re-raised to
+      `DEPTH_NET`, a grip miner's proximal legs + body sit on the rock while the distal legs
+      disappear behind it. Depth constants live in `state/entityConstants`. No schema change.
+    - *Deploy teleport fix (WI 819):* `performDeploy` tweens a progress value and lerps the miner
+      from the ship to the **live** `gripAnchor` each frame (asteroids orbit), ending exactly on
+      it, so there is no snap on the deploy→attaching handoff.
   - Arm-shedding (WI 807, 801 stage 4): legs break off as `condition` drops and regrow on
     repair — presence derives from the persisted `condition` (no schema). `presentLegCount`
     (all legs at/above `CONDITION_GRACE_THRESHOLD`, a symmetric floor `MIN_LEGS_AT_CAP` at/below

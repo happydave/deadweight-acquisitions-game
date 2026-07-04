@@ -10,6 +10,7 @@ import {
   MINER_BATTERY_MAX,
   CONDITION_GRACE_THRESHOLD,
   CONDITION_CAP_THRESHOLD,
+  DEPTH_MINER_BODY,
 } from '../state/entityConstants'
 
 export type AutoMinerState =
@@ -191,6 +192,8 @@ export class AutoMiner extends Phaser.GameObjects.Image {
 
     scene.add.existing(this)
     this.setOrigin(0.5, 0.5)
+    // WI 819: body sits above its front legs (and asteroids) so a gripping miner rests on the rock.
+    this.setDepth(DEPTH_MINER_BODY)
     // Scale the large atlas sprite down to the gameplay footprint (procedural fallback is
     // already the right size). Guard against a zero-height frame so scale never becomes NaN.
     if (useAtlas && this.height > 0) {

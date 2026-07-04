@@ -7,6 +7,7 @@ import {
   MINER_LEG_SEG2,
   MAX_GRIPPABLE_ASTEROID_RADIUS,
   MINER_MAX_GRIP_PROPORTION,
+  WRAP_TIP_FRAC,
   MINER_RIG_MIN_ZOOM,
   MINER_RIG_CULL_MARGIN,
   LIMP_SWAY_AMP,
@@ -243,58 +244,41 @@ describe('minerRig — condition-driven shedding (WI 807)', () => {
   })
 })
 
-describe('minerRig — asteroid grip wrap (WI 816)', () => {
-  // Miner at origin, asteroid centre to the left; attachAngle 0 (surface dir A→M is +x).
-  // Grip axis M→A is π, so the near rim point sits on the +x side of the asteroid centre.
-  const ax = -10
-  const ay = 0
-  const grip = (radius: number) => ({ x: ax, y: ay, radius })
-  const rimDist = (p: { x: number; y: number }) => Math.hypot(p.x - ax, p.y - ay)
-  // Signed angle a−b in (−π, π].
-  const diff = (a: number, b: number) => {
-    let d = (a - b) % (Math.PI * 2)
-    if (d <= -Math.PI) d += Math.PI * 2
-    if (d > Math.PI) d -= Math.PI * 2
-    return d
-  }
-  // Offset of a tip about the asteroid centre from the near-point direction (A→M = 0 here).
-  const tipOffset = (p: { x: number; y: number }) => Math.abs(diff(Math.atan2(p.y - ay, p.x - ax), 0))
+describe('minerRig — asteroid grip wrap (WI 819)', () => {
+  // Asteroid centred at the miner for the geometry tests (the scene insets the body; the pure
+  // poser only needs the miner centre + the asteroid centre/radius). All legs wrap the rim.
+  const grip = (radius: number, x = 0, y = 0) => ({ x, y, radius })
+  const centreDist = (p: { x: number; y: number }, ax = 0, ay = 0) => Math.hypot(p.x - ax, p.y - ay)
   const finiteLegs = (legs: { points: { x: number; y: number }[] }[]) =>
     legs.every(l => l.points.every(p => Number.isFinite(p.x) && Number.isFinite(p.y)))
 
-  it('lands the inward legs (3,4,5) on the asteroid rim, with leg 4 at the near point', () => {
-    const legs = rigPose(0, 0, 'grip', 0, 0, 1, grip(8))
-    for (const i of [3, 4, 5]) expect(rimDist(legs[i].points[2])).toBeCloseTo(8, 1)
-    // Leg 4 points straight at the rock → its tip is the closest rim point, A + R·(A→M).
-    expect(legs[4].points[2].x).toBeCloseTo(ax + 8, 1)
-    expect(legs[4].points[2].y).toBeCloseTo(0, 1)
+  it('wraps EVERY present leg (all get a 3-point pose, none skipped)', () => {
+    const legs = rigPose(0, 0, 'grip', 0, 0, 1, grip(14))
+    expect(legs).toHaveLength(MINER_LEG_COUNT)
+    for (const l of legs) expect(l.points).toHaveLength(3)
   })
 
-  it('wraps further around a smaller rock: tip spread grows as radius shrinks', () => {
-    const small = rigPose(0, 0, 'grip', 0, 0, 1, grip(8))
-    const large = rigPose(0, 0, 'grip', 0, 0, 1, grip(12))
-    // Leg 3 is a reachable tangential wrapper for both radii; its rim offset is wider on the
-    // smaller rock (spread ~ legReach / R).
-    expect(rimDist(small[3].points[2])).toBeCloseTo(8, 1) // reachable → on rim
-    expect(rimDist(large[3].points[2])).toBeCloseTo(12, 1)
-    expect(tipOffset(small[3].points[2])).toBeGreaterThan(tipOffset(large[3].points[2]))
+  it('lands each reachable leg tip just inside the rim (WRAP_TIP_FRAC · R), so it tucks behind', () => {
+    const R = 14
+    const legs = rigPose(0, 0, 'grip', 0, 0, 1, grip(R))
+    for (const l of legs) {
+      expect(centreDist(l.points[2])).toBeCloseTo(WRAP_TIP_FRAC * R, 3) // on the 0.8·R circle
+      expect(centreDist(l.points[2])).toBeLessThan(R) // inside the rim → occluded on the back layer
+    }
   })
 
   it('braces at finite full extension for an unreachable (over-limit) rock', () => {
     const legs = rigPose(0, 0, 'grip', 0, 0, 1, grip(1000))
     expect(finiteLegs(legs)).toBe(true)
-    // A wrapping leg that cannot reach the far rim extends to its full two-segment length.
-    const braced = legs[4].points
+    const braced = legs[0].points
     const rootToTip = Math.hypot(braced[2].x - braced[0].x, braced[2].y - braced[0].y)
     expect(rootToTip).toBeCloseTo(MINER_LEG_SEG1 + MINER_LEG_SEG2, 4)
   })
 
-  it('bows the knee outward (away from the rock) so the limb reads concave', () => {
-    const legs = rigPose(0, 0, 'grip', 0, 0, 1, grip(8))
-    // Leg 4's knee sits further from the asteroid centre than the straight root→tip chord midpoint.
-    const [root, knee, tip] = legs[4].points
+  it('bows the knee outward (away from the rock) so the limb arches over the rim', () => {
+    const [root, knee, tip] = rigPose(0, 0, 'grip', 0, 0, 1, grip(14))[0].points
     const mid = { x: (root.x + tip.x) / 2, y: (root.y + tip.y) / 2 }
-    expect(rimDist(knee)).toBeGreaterThan(rimDist(mid))
+    expect(centreDist(knee)).toBeGreaterThan(centreDist(mid))
   })
 
   it('falls back to the legacy grip when no geometry (null or radius 0) is supplied', () => {
@@ -310,9 +294,9 @@ describe('minerRig — asteroid grip wrap (WI 816)', () => {
   it('is deterministic and translation-covariant with the asteroid moved alongside', () => {
     const cx = 40.5
     const cy = -12.25
-    expect(rigPose(0, 0, 'grip', 0, 0, 1, grip(8))).toEqual(rigPose(0, 0, 'grip', 0, 0, 1, grip(8)))
-    const at0 = rigPose(0, 0, 'grip', 0, 0, 1, { x: ax, y: ay, radius: 8 })
-    const atC = rigPose(cx, cy, 'grip', 0, 0, 1, { x: ax + cx, y: ay + cy, radius: 8 })
+    expect(rigPose(0, 0, 'grip', 0, 0, 1, grip(12, -6, 0))).toEqual(rigPose(0, 0, 'grip', 0, 0, 1, grip(12, -6, 0)))
+    const at0 = rigPose(0, 0, 'grip', 0, 0, 1, grip(12, -6, 0))
+    const atC = rigPose(cx, cy, 'grip', 0, 0, 1, grip(12, -6 + cx, cy))
     at0.forEach((l, i) =>
       l.points.forEach((p, j) => {
         expect(atC[i].points[j].x).toBeCloseTo(p.x + cx, 6)

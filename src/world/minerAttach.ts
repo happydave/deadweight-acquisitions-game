@@ -28,3 +28,21 @@ export function attachDrawPos(cx: number, cy: number, angle: number | null): { x
 export function bearingTo(cx: number, cy: number, fromX: number, fromY: number): number {
   return Math.atan2(fromY - cy, fromX - cx)
 }
+
+/** Fraction of the asteroid radius a gripping miner's body sits from the centre, toward the
+ *  approach side — small enough that the body overlaps/rests on the disk (WI 819), rather than
+ *  perching at the fixed `MINER_ATTACH_OFFSET` rim distance. */
+export const MINER_GRIP_INSET_FRAC = 0.4
+
+/**
+ * Body anchor for a miner *gripping* an asteroid (WI 819): the asteroid centre plus a short
+ * offset along the attach direction, so the body overlaps the disk while leaning toward the side
+ * the ship arrived from. Capped by `MINER_ATTACH_OFFSET` so it never sits further out than the
+ * legacy rim placement (e.g. a huge rock). `radius` is the asteroid's displayed radius; a null
+ * angle falls back to straight up, consistent with `attachDrawPos`.
+ */
+export function gripAnchor(cx: number, cy: number, angle: number | null, radius: number): { x: number; y: number } {
+  const a = angle ?? DEFAULT_ATTACH_ANGLE
+  const inset = Math.min(MINER_ATTACH_OFFSET, radius * MINER_GRIP_INSET_FRAC)
+  return { x: cx + Math.cos(a) * inset, y: cy + Math.sin(a) * inset }
+}

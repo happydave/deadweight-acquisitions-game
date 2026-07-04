@@ -78,12 +78,14 @@ export const LIMP_SWAY_PHASE = 0.8
  *  legs stream limp behind the direction of travel (WI 811). */
 export const HAUL_TRAIL = 0.4
 
-// WI 816: when a miner grips an actual asteroid, its inward legs curl out to the rock's rim and
-// wrap around it (top-down). The scene supplies the asteroid centre + displayed radius; legs
-// that can reach place their tips ON the rim circle, fanning to both sides of the near point,
-// and bow concave (knee away from the rock) so the limb reads as clutching. Legs that can't
-// reach (outward-facing, or a rock near the size-gate limit) brace at full extension. Pure and
-// time-free, so grip stays deterministic and pause/save-stable.
+// WI 816/819: when a miner grips a real asteroid, ALL its legs wrap the rock (top-down). The
+// scene supplies the asteroid centre + displayed radius and positions the body inset over the
+// disk (world/minerAttach.gripAnchor). Each leg reaches from its root out toward just inside the
+// rim, with a tangential twist so it curls around, and the two-bar-IK knee bows outward toward
+// the rim. The scene then draws root→knee in front of the rock and knee→tip behind it (WI 819
+// two-pass), so the distal segment tucks behind. Legs that can't reach (a rock past the
+// size-gate limit) brace at finite extension. Pure and time-free, so grip stays deterministic
+// and pause/save-stable.
 
 /** Asteroid geometry (absolute world) the grip pose wraps around; omitted → legacy grip. */
 export interface AsteroidGrip {
@@ -92,22 +94,12 @@ export interface AsteroidGrip {
   radius: number
 }
 
-/** Rim-fan spread gain: the half-arc (radians) a full-tangential leg's tip sits from the near
- *  point is ~ WRAP_SPREAD_GAIN · legReach / R, so smaller rocks are wrapped further around. */
-export const WRAP_SPREAD_GAIN = 1
-/** Cap on that half-arc so tips never cross to the far pole (keeps the fan on the near face). */
-export const WRAP_MAX_SPREAD = Math.PI * 0.9
-/** Only legs whose root points into this alignment band (cos(rel) above it) wrap; the rest
- *  brace outward with the legacy grip splay. */
-export const WRAP_MIN_ALIGN = 0
-
-/** Signed smallest angle a−b in (−π, π]. */
-function angleDiff(a: number, b: number): number {
-  let d = (a - b) % (Math.PI * 2)
-  if (d <= -Math.PI) d += Math.PI * 2
-  if (d > Math.PI) d -= Math.PI * 2
-  return d
-}
+/** Tip radius as a fraction of the asteroid radius: < 1 puts each leg tip just inside the rim,
+ *  so the distal (knee→tip) segment lies over the disk and is occluded by the rock. */
+export const WRAP_TIP_FRAC = 0.8
+/** Tangential twist (radians) on each leg's rim target, so the leg curls around the rock rather
+ *  than pointing straight out. */
+export const WRAP_TANGENT_TWIST = 0.4
 
 /** Knee of a two-segment leg from `root` reaching `tip`, bowed to the side `(ox,oy)` points.
  *  If the tip is beyond `seg1+seg2`, the leg braces straight toward it at full extension. */
@@ -216,13 +208,8 @@ export function rigPose(
   grip: AsteroidGrip | null = null,
 ): LegPose[] {
   const inward = (attachAngle ?? DEFAULT_ATTACH_ANGLE) + Math.PI
-  // WI 816: when gripping a real asteroid, wrap around its rim; the exact centre gives the true
-  // grip axis (independent of the fixed attach offset).
+  // WI 816/819: when gripping a real asteroid, every leg wraps its rim (computed per leg below).
   const wrapGrip = kind === 'grip' && grip !== null && grip.radius > 0 ? grip : null
-  const gripAxis = wrapGrip ? Math.atan2(wrapGrip.y - cy, wrapGrip.x - cx) : 0
-  const maxSpread = wrapGrip
-    ? Math.min(WRAP_MAX_SPREAD, WRAP_SPREAD_GAIN * MINER_LEG_REACH / wrapGrip.radius)
-    : 0
   const legs: LegPose[] = []
   for (let i = 0; i < MINER_LEG_COUNT; i++) {
     const a = legRootAngle(i)
@@ -244,24 +231,23 @@ export function rigPose(
       continue
     }
 
-    // WI 816: an inward-facing leg wraps out to the asteroid rim; outward legs fall through to
-    // the legacy grip brace below. The near rim point sits opposite the grip axis (gripAxis + π),
-    // and legs fan ±spread around it in root order, spread growing as the rock shrinks.
+    // WI 819: every present leg wraps the rock. It reaches from its root out toward just inside
+    // the rim in its own sector (bearing from the asteroid centre to the root), with a tangential
+    // twist so it curls around; the knee bows outward toward the rim. The scene splits root→knee
+    // (front) from knee→tip (behind the rock) for the two-pass hug.
     if (wrapGrip) {
-      const rel = angleDiff(a, gripAxis) // 0 = pointing straight at the rock centre
-      if (Math.cos(rel) > WRAP_MIN_ALIGN) {
-        const spread = (rel / (Math.PI / 2)) * maxSpread
-        const rimAngle = gripAxis + Math.PI + spread
-        const tx = wrapGrip.x + Math.cos(rimAngle) * wrapGrip.radius
-        const ty = wrapGrip.y + Math.sin(rimAngle) * wrapGrip.radius
-        const { knee, tip } = legKneeAndTip(
-          rootX, rootY, tx, ty,
-          MINER_LEG_SEG1, MINER_LEG_SEG2,
-          rootX - wrapGrip.x, rootY - wrapGrip.y, // bow the knee outward (away from the rock)
-        )
-        legs.push({ points: [{ x: rootX, y: rootY }, knee, tip] })
-        continue
-      }
+      const outAngle = Math.atan2(rootY - wrapGrip.y, rootX - wrapGrip.x)
+      const rimAngle = outAngle + WRAP_TANGENT_TWIST
+      const tipR = wrapGrip.radius * WRAP_TIP_FRAC
+      const tx = wrapGrip.x + Math.cos(rimAngle) * tipR
+      const ty = wrapGrip.y + Math.sin(rimAngle) * tipR
+      const { knee, tip } = legKneeAndTip(
+        rootX, rootY, tx, ty,
+        MINER_LEG_SEG1, MINER_LEG_SEG2,
+        rootX - wrapGrip.x, rootY - wrapGrip.y, // bow the knee outward toward the rim
+      )
+      legs.push({ points: [{ x: rootX, y: rootY }, knee, tip] })
+      continue
     }
 
     let seg1 = MINER_LEG_SEG1
