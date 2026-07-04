@@ -44,6 +44,18 @@ export const ATTACH_COOLDOWN_MS = 30000
 export const AUTOMINER_PURCHASE_COST = 300
 export const STATION_MINER_SLOT_CAP = 6
 export const MINER_TEXTURE_KEY = 'autominer'
+// WI 808: the final spider-miner body/head is the asset-harness atlas (WI 813), loaded in
+// BootScene as texture 'dwa_miner' with a single frame 'autominer'. When that atlas is
+// present the entity uses it and is scaled down to MINER_DISPLAY_SIZE; otherwise it falls
+// back to the procedural generateAutoMinerTexture body (tests, or an asset-load failure).
+export const MINER_ATLAS_KEY = 'dwa_miner'
+export const MINER_ATLAS_FRAME = 'autominer'
+// Target displayed height (px) for the 256x256 atlas sprite. The rig (world/minerRig) is
+// unchanged: legs root at MINER_BODY_RADIUS (5.5) and reach 19.5, and the sprite's socket
+// ring sits at its frame edge. At ~16 px the socket ring lands just outside the leg roots,
+// so the procedural legs read as socket-mounted and extend past the hull. Sole visual knob;
+// sensible range ~11 (legs root exactly at sockets) to ~22 (old procedural footprint).
+export const MINER_DISPLAY_SIZE = 16
 
 export const CONDITION_DEGRADE_PER_FAIL = 0.1
 export const CONDITION_MAX_PENALTY = 0.5
@@ -160,7 +172,12 @@ export class AutoMiner extends Phaser.GameObjects.Image {
   private beaconTimer: Phaser.Time.TimerEvent | null = null
 
   constructor(scene: Phaser.Scene, id?: string) {
-    super(scene, 0, 0, MINER_TEXTURE_KEY)
+    const useAtlas = scene.textures.exists(MINER_ATLAS_KEY)
+    super(
+      scene, 0, 0,
+      useAtlas ? MINER_ATLAS_KEY : MINER_TEXTURE_KEY,
+      useAtlas ? MINER_ATLAS_FRAME : undefined,
+    )
     this.id = id ?? nanoid()
     this.state = 'in-transit'
     this.condition = 1.0
@@ -174,6 +191,11 @@ export class AutoMiner extends Phaser.GameObjects.Image {
 
     scene.add.existing(this)
     this.setOrigin(0.5, 0.5)
+    // Scale the large atlas sprite down to the gameplay footprint (procedural fallback is
+    // already the right size). Guard against a zero-height frame so scale never becomes NaN.
+    if (useAtlas && this.height > 0) {
+      this.setScale(MINER_DISPLAY_SIZE / this.height)
+    }
     this.setInteractive()
     this.setVisible(false)
   }

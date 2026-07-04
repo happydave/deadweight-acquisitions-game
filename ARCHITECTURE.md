@@ -39,7 +39,8 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
   - Inputs: preloads the generated asset-harness atlases — `dwa_ships`
     (frames `hauler`, `miner`), `dwa_station` (frames `hub`, `tank`, `habitat`,
     `solar`, `dock`), `dwa_asteroids` (frames `iron`, `ice`, `silicates`,
-    `rare-metals`, `unknown`), and `dwa_planet` (frames `planet-0`..`planet-7`). All
+    `rare-metals`, `unknown`), `dwa_planet` (frames `planet-0`..`planet-7`), and
+    `dwa_miner` (frame `autominer` — the spider-miner body/head, WI 808/813). All
     Apache/MIT (Z-Image clean stack).
   - Outputs: transitions to MainMenuScene
 
@@ -178,6 +179,13 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     silhouette** — central drill/crusher core, hex body hub, and eight radiating leg-root nubs —
     built once in `generateAutoMinerTexture` (22×22, `MINER_TEXTURE_KEY`), replacing the old
     diamond. Radially symmetric on purpose (the sprite is not rotated yet).
+  - Final body art (WI 808, 801 art pass): when the asset-harness atlas is loaded (BootScene
+    `dwa_miner`, single frame `autominer` — WI 813), the entity constructs from that frame and
+    is scaled to `MINER_DISPLAY_SIZE` (≈16 px), mirroring the `Ship` atlas-primary /
+    procedural-fallback pattern (`MINER_ATLAS_KEY`/`MINER_ATLAS_FRAME`). `generateAutoMinerTexture`
+    stays as the fallback (tests / atlas-absent). The sprite is a radially-symmetric crusher hub
+    whose rim sockets sit near the rig's leg roots, so the **procedural legs are unchanged** and
+    pose over the finished body; `MINER_DISPLAY_SIZE` is the sole visual knob (range ~11↔22).
   - Articulated legs (WI 805, 801 stage 2): a **presentation-only** rig draws eight segmented
     legs around each visible miner every frame. Geometry comes from the pure `world/minerRig`
     helper (`defaultRigPose` — a static default splay; `shouldDrawLegs` — the LOD predicate),
@@ -523,7 +531,7 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
 3. MainMenuScene.create(): GameSaveService.hasSave() determines button layout
 4. Player clicks CONTINUE or NEW GAME → SpaceScene starts
 5. SpaceScene.create():
-   a. Procedural textures generated as fallbacks (miner, net, base circle, asteroid circles, planet); when the preloaded atlases are present the hauler (`dwa_ships`), base station (`dwa_station`), asteroids (`dwa_asteroids`), and planet (`dwa_planet`) render from them instead
+   a. Procedural textures generated as fallbacks (miner, net, base circle, asteroid circles, planet); when the preloaded atlases are present the hauler (`dwa_ships`), base station (`dwa_station`), asteroids (`dwa_asteroids`), planet (`dwa_planet`), and miner body (`dwa_miner`) render from them instead
    b. GameSaveService.load() → if save exists: loadFromSave(save); else: spawnWorld() using worldGenerator.generateWorld(worldSeed)
    c. Camera configured; input handlers attached; beforeunload handler registered
 ```
