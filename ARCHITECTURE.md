@@ -191,9 +191,17 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     asteroid-facing side of `attachAngle`), **reach** (net-starved/beaconing/stuck: splayed
     wider), **limp** (drifting/dark: retracted with a bounded `gameClock`-driven sway, frozen by
     pause), **folded** (station-stored/repair: tucked in), else **idle**. `rigPose(cx,cy,kind,
-    attachAngle,time)` applies them; `defaultRigPose` is the idle case. Facing is derived, not
-    stored (the body stays un-rotated). F9 shows the pose kind per miner. The **hauled-on-hull**
-    pose is deferred to WI 811 (paired with WI 745); condition-driven shedding is WI 807; final
+    attachAngle,time,condition)` applies them; `defaultRigPose` is the idle case. Facing is
+    derived, not stored (the body stays un-rotated). F9 shows the pose kind per miner.
+  - Arm-shedding (WI 807, 801 stage 4): legs break off as `condition` drops and regrow on
+    repair — presence derives from the persisted `condition` (no schema). `presentLegCount`
+    (all legs at/above `CONDITION_GRACE_THRESHOLD`, a symmetric floor `MIN_LEGS_AT_CAP` at/below
+    `CONDITION_CAP_THRESHOLD` — the same band the mining-penalty curve uses — rounded-linear
+    between) + `legIsPresent` (a fixed `LEG_SHED_ORDER` leaving a balanced remainder). Shed legs
+    render as a short root stub; the `condition` arg to `rigPose` defaults to full health so the
+    805/806 rig is unchanged at `condition = 1`. F9 shows `L<count>`. The two condition
+    thresholds moved to `state/entityConstants` (WI 774 pattern) so the Phaser-free rig can
+    source them. The **hauled-on-hull** pose is deferred to WI 811 (paired with WI 745); final
     art WI 808.
   - Inputs: `updateMining(dt, asteroid)` call from SpaceScene when state is `'mining'`
   - Outputs: `selectedAutoMiner` store; emits `'net-ejected'` (CargoNet instance), `'beacon-emitted'` ({id, x, y})
@@ -309,7 +317,9 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
 - **entityConstants** `/src/state/entityConstants.ts` (Phaser-free, WI 774)
   - The persisted capacity/limit constants the save layer defaults missing fields to on older
     saves: `HAULER_FUEL_MAX`/`HAULER_RCS_MAX`/`HAULER_BATTERY_MAX`, `BASE_STORAGE_CAPACITY`/
-    `ORE_SILO_CAPACITY`, `MINER_BATTERY_MAX`. Defined here (not in the Phaser entity classes) so
+    `ORE_SILO_CAPACITY`, `MINER_BATTERY_MAX`, plus the AutoMiner condition thresholds
+    `CONDITION_GRACE_THRESHOLD`/`CONDITION_CAP_THRESHOLD` (WI 807, so the Phaser-free
+    `world/minerRig` can source them for arm-shedding). Defined here (not in the Phaser entity classes) so
     `GameSaveService` pulls no Phaser; the entity classes **re-export** each, so existing
     imports (`import { HAULER_FUEL_MAX } from '../entities/Ship'`) are unchanged. `gameState.ts`
     also reads its base capacities from here instead of inlining literals.

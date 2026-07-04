@@ -18,3 +18,9 @@ export const ORE_SILO_CAPACITY = 1500
 
 // AutoMiner battery maximum — re-exported by entities/AutoMiner.ts.
 export const MINER_BATTERY_MAX = 200
+
+// AutoMiner condition thresholds (WI 440/441) — re-exported by entities/AutoMiner.ts. Here so
+// the Phaser-free rig (world/minerRig, WI 807 arm-shedding) can source the same grace/cap band
+// the mining-penalty curve uses, without importing Phaser.
+export const CONDITION_GRACE_THRESHOLD = 0.7
+export const CONDITION_CAP_THRESHOLD = 0.3

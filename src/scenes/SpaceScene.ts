@@ -107,6 +107,7 @@ import { attachDrawPos, attachOffsetVec, bearingTo } from '../world/minerAttach'
 import {
   rigPose,
   stateToPoseKind,
+  presentLegCount,
   shouldDrawLegs,
   MINER_LEG_COLOR,
   MINER_LEG_WIDTH,
@@ -1973,8 +1974,9 @@ export class SpaceScene extends Phaser.Scene {
       const br = miner.beaconReason ? ` ${miner.beaconReason}` : ''
       const noFit = this.lastNoFitTargets.has(miner.id) ? ' no-fit' : ''
       const pose = stateToPoseKind(miner.state) // WI 806: current leg pose kind
+      const legs = presentLegCount(miner.condition) // WI 807: legs remaining after shedding
       label(`m:${miner.id}`, miner.x, miner.y - 10,
-        `${miner.state} c${Math.round(miner.condition * 100)} b${Math.round(miner.battery)}${br}${noFit} ~${pose}`,
+        `${miner.state} c${Math.round(miner.condition * 100)} b${Math.round(miner.battery)}${br}${noFit} ~${pose} L${legs}`,
         '#aaddee')
     }
     for (const net of this.cargoNets) {
@@ -2050,7 +2052,7 @@ export class SpaceScene extends Phaser.Scene {
       // WI 806: pose the legs to the miner's state (grip/reach/limp/folded/idle); gameClock
       // drives the limp sway and is frozen by the help-pause. attachAngle orients the grip.
       const kind = stateToPoseKind(miner.state)
-      for (const leg of rigPose(miner.x, miner.y, kind, miner.attachAngle, this.gameClock)) {
+      for (const leg of rigPose(miner.x, miner.y, kind, miner.attachAngle, this.gameClock, miner.condition)) {
         const p = leg.points
         gfx.beginPath()
         gfx.moveTo(p[0].x, p[0].y)

@@ -8,6 +8,7 @@
 // (initial proportion is a placeholder, calibrated when 746 is designed — design R4).
 
 import type { AutoMinerState } from '../entities/AutoMiner'
+import { CONDITION_GRACE_THRESHOLD, CONDITION_CAP_THRESHOLD } from '../state/entityConstants'
 import { DEFAULT_ATTACH_ANGLE } from './minerAttach'
 
 export const MINER_LEG_COUNT = 8
@@ -74,6 +75,32 @@ export const LIMP_SWAY_AMP = 2.5
 export const LIMP_SWAY_FREQ = 2.5
 export const LIMP_SWAY_PHASE = 0.8
 
+// WI 807: legs break off as condition drops and regrow on repair. Presence derives from the
+// persisted `condition` (no schema): all legs at/above the grace threshold, a symmetric floor
+// at/below the cap threshold, rounded-linear between — the same band the mining-penalty curve
+// ramps over (WI 440/441).
+export const MIN_LEGS_AT_CAP = 4
+/** The order legs break off in; the first (COUNT − present) indices are shed. Chosen so the
+ *  floor leaves the even legs {0,2,4,6} (a symmetric cross) and a 2-shed leaves {1,5}. */
+export const LEG_SHED_ORDER = [1, 5, 3, 7, 2, 6, 0, 4] as const
+/** Length (world px from the body root) of the stub drawn where a leg has broken off. */
+export const MINER_LEG_STUB = 3
+
+/** Legs present at the given condition — deterministic, monotonic non-decreasing in condition. */
+export function presentLegCount(condition: number): number {
+  if (condition >= CONDITION_GRACE_THRESHOLD) return MINER_LEG_COUNT
+  if (condition <= CONDITION_CAP_THRESHOLD) return MIN_LEGS_AT_CAP
+  const t = (condition - CONDITION_CAP_THRESHOLD) / (CONDITION_GRACE_THRESHOLD - CONDITION_CAP_THRESHOLD)
+  return MIN_LEGS_AT_CAP + Math.round(t * (MINER_LEG_COUNT - MIN_LEGS_AT_CAP))
+}
+
+/** Whether leg `i` is present (vs shed) at the given condition. */
+export function legIsPresent(i: number, condition: number): boolean {
+  const shed = MINER_LEG_COUNT - presentLegCount(condition)
+  for (let k = 0; k < shed; k++) if (LEG_SHED_ORDER[k] === i) return false
+  return true
+}
+
 /** Map a miner's state to its leg pose. Pure; the sole state→pose contract. */
 export function stateToPoseKind(state: AutoMinerState): MinerPoseKind {
   switch (state) {
@@ -109,6 +136,7 @@ export function rigPose(
   kind: MinerPoseKind,
   attachAngle: number | null,
   time: number,
+  condition: number = 1,
 ): LegPose[] {
   const inward = (attachAngle ?? DEFAULT_ATTACH_ANGLE) + Math.PI
   const legs: LegPose[] = []
@@ -118,6 +146,19 @@ export function rigPose(
     const dirY = Math.sin(a)
     const perpX = -dirY
     const perpY = dirX
+
+    const rootX = cx + dirX * MINER_BODY_RADIUS
+    const rootY = cy + dirY * MINER_BODY_RADIUS
+    if (!legIsPresent(i, condition)) {
+      // Shed (WI 807): a short stub at the root where the leg broke off.
+      legs.push({
+        points: [
+          { x: rootX, y: rootY },
+          { x: rootX + dirX * MINER_LEG_STUB, y: rootY + dirY * MINER_LEG_STUB },
+        ],
+      })
+      continue
+    }
 
     let seg1 = MINER_LEG_SEG1
     let seg2 = MINER_LEG_SEG2

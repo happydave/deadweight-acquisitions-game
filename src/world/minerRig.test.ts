@@ -10,13 +10,18 @@ import {
   MINER_RIG_MIN_ZOOM,
   MINER_RIG_CULL_MARGIN,
   LIMP_SWAY_AMP,
+  MIN_LEGS_AT_CAP,
+  MINER_LEG_STUB,
   legRootAngle,
   defaultRigPose,
   rigPose,
   stateToPoseKind,
+  presentLegCount,
+  legIsPresent,
   shouldDrawLegs,
   type ViewRect,
 } from './minerRig'
+import { CONDITION_GRACE_THRESHOLD, CONDITION_CAP_THRESHOLD } from '../state/entityConstants'
 import type { AutoMinerState } from '../entities/AutoMiner'
 
 const dist0 = (p: { x: number; y: number }): number => Math.hypot(p.x, p.y)
@@ -176,5 +181,56 @@ describe('minerRig — time behaviour', () => {
           expect(atC[i].points[j].y).toBeCloseTo(p.y + cy, 6)
         }))
     }
+  })
+})
+
+describe('minerRig — condition-driven shedding (WI 807)', () => {
+  it('shows all legs at/above grace, the floor at/below cap, monotonic between', () => {
+    expect(presentLegCount(1)).toBe(MINER_LEG_COUNT)
+    expect(presentLegCount(CONDITION_GRACE_THRESHOLD)).toBe(MINER_LEG_COUNT)
+    expect(presentLegCount(CONDITION_CAP_THRESHOLD)).toBe(MIN_LEGS_AT_CAP)
+    expect(presentLegCount(0)).toBe(MIN_LEGS_AT_CAP)
+    const mid = (CONDITION_GRACE_THRESHOLD + CONDITION_CAP_THRESHOLD) / 2
+    expect(presentLegCount(mid)).toBeGreaterThan(MIN_LEGS_AT_CAP)
+    expect(presentLegCount(mid)).toBeLessThan(MINER_LEG_COUNT)
+  })
+
+  it('regrows: leg count is non-decreasing as condition rises', () => {
+    let prev = -1
+    for (let c = 0; c <= 1.0001; c += 0.05) {
+      const n = presentLegCount(c)
+      expect(n).toBeGreaterThanOrEqual(prev)
+      prev = n
+    }
+  })
+
+  it('sheds a balanced remainder: the floor leaves the even legs {0,2,4,6}', () => {
+    const present = [0, 1, 2, 3, 4, 5, 6, 7].filter(i => legIsPresent(i, CONDITION_CAP_THRESHOLD))
+    expect(present).toEqual([0, 2, 4, 6])
+    // A lightly damaged miner (2 shed) drops opposite legs {1,5}.
+    const shed2Cond = CONDITION_CAP_THRESHOLD +
+      0.5 * (CONDITION_GRACE_THRESHOLD - CONDITION_CAP_THRESHOLD) // t=0.5 → count 6 → 2 shed
+    expect(presentLegCount(shed2Cond)).toBe(6)
+    expect(legIsPresent(1, shed2Cond)).toBe(false)
+    expect(legIsPresent(5, shed2Cond)).toBe(false)
+  })
+
+  it('renders present legs full-length and shed legs as a short stub', () => {
+    const legs = rigPose(0, 0, 'idle', null, 0, CONDITION_CAP_THRESHOLD)
+    expect(legs).toHaveLength(MINER_LEG_COUNT)
+    legs.forEach((l, i) => {
+      if (legIsPresent(i, CONDITION_CAP_THRESHOLD)) {
+        expect(l.points).toHaveLength(3) // root → knee → tip
+        expect(dist0(l.points[2])).toBeCloseTo(MINER_LEG_REACH, 6)
+      } else {
+        expect(l.points).toHaveLength(2) // root → stub
+        expect(dist0(l.points[1])).toBeCloseTo(MINER_BODY_RADIUS + MINER_LEG_STUB, 6)
+        expect(dist0(l.points[1])).toBeLessThan(MINER_LEG_REACH)
+      }
+    })
+  })
+
+  it('is identical to the pre-807 rig at full health (default condition = full legs)', () => {
+    expect(rigPose(3, 4, 'grip', -0.5, 0.2)).toEqual(rigPose(3, 4, 'grip', -0.5, 0.2, 1))
   })
 })
