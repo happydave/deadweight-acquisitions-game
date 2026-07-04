@@ -9,11 +9,19 @@ import {
   MINER_MAX_GRIP_PROPORTION,
   MINER_RIG_MIN_ZOOM,
   MINER_RIG_CULL_MARGIN,
+  LIMP_SWAY_AMP,
   legRootAngle,
   defaultRigPose,
+  rigPose,
+  stateToPoseKind,
   shouldDrawLegs,
   type ViewRect,
 } from './minerRig'
+import type { AutoMinerState } from '../entities/AutoMiner'
+
+const dist0 = (p: { x: number; y: number }): number => Math.hypot(p.x, p.y)
+const tipDists = (legs: { points: { x: number; y: number }[] }[]): number[] =>
+  legs.map(l => dist0(l.points[2]))
 
 const dist = (ax: number, ay: number, bx: number, by: number): number =>
   Math.hypot(ax - bx, ay - by)
@@ -96,5 +104,77 @@ describe('minerRig — LOD predicate', () => {
     expect(shouldDrawLegs(true, okZoom, view, 800 + MINER_RIG_CULL_MARGIN + 1, 300)).toBe(false)
     expect(shouldDrawLegs(true, okZoom, view, 800 + MINER_RIG_CULL_MARGIN - 1, 300)).toBe(true)
     expect(shouldDrawLegs(true, okZoom, view, -MINER_RIG_CULL_MARGIN + 1, 300)).toBe(true)
+  })
+})
+
+describe('minerRig — state → pose mapping', () => {
+  const cases: [AutoMinerState, string][] = [
+    ['attaching', 'grip'], ['mining', 'grip'], ['ejecting-net', 'grip'],
+    ['net-starved', 'reach'], ['standby-beaconing', 'reach'], ['stuck', 'reach'],
+    ['drifting', 'limp'], ['dark', 'limp'],
+    ['station-stored', 'folded'], ['station-repair', 'folded'],
+    ['in-transit', 'idle'], ['deploying', 'idle'],
+  ]
+  it.each(cases)('maps %s → %s', (state, kind) => {
+    expect(stateToPoseKind(state)).toBe(kind)
+  })
+})
+
+describe('minerRig — pose geometry', () => {
+  const idleTips = tipDists(rigPose(0, 0, 'idle', null, 0))
+
+  it('folded tucks every leg closer than idle; reach extends every leg past idle', () => {
+    const folded = tipDists(rigPose(0, 0, 'folded', null, 0))
+    const reach = tipDists(rigPose(0, 0, 'reach', null, 0))
+    folded.forEach((d, i) => expect(d).toBeLessThan(idleTips[i]))
+    reach.forEach((d, i) => expect(d).toBeGreaterThan(idleTips[i]))
+  })
+
+  it('grip reaches further on the inward (asteroid-facing) side than the outward side', () => {
+    // attachAngle = -π/2 → inward = +π/2 (down). Leg 2 points down (a=π/2); leg 6 points up.
+    const legs = rigPose(0, 0, 'grip', -Math.PI / 2, 0)
+    const inwardTip = dist0(legs[2].points[2])
+    const outwardTip = dist0(legs[6].points[2])
+    expect(inwardTip).toBeGreaterThan(outwardTip)
+  })
+
+  it('grip falls back to the default facing for a null attachAngle without error', () => {
+    const legs = rigPose(0, 0, 'grip', null, 0)
+    expect(legs).toHaveLength(MINER_LEG_COUNT)
+  })
+})
+
+describe('minerRig — time behaviour', () => {
+  it('limp sways over time but stays bounded; grip and folded are time-invariant', () => {
+    const limp0 = rigPose(0, 0, 'limp', null, 0)
+    const limpT = rigPose(0, 0, 'limp', null, 1.0)
+    // Some knee moves between the two times.
+    const moved = limp0.some((l, i) =>
+      Math.abs(l.points[1].x - limpT[i].points[1].x) > 1e-6 ||
+      Math.abs(l.points[1].y - limpT[i].points[1].y) > 1e-6)
+    expect(moved).toBe(true)
+    // Bounded: no point exceeds the idle reach plus the sway amplitude.
+    const bound = MINER_LEG_REACH + LIMP_SWAY_AMP + 1e-6
+    for (const l of [...limp0, ...limpT]) {
+      for (const p of l.points) expect(dist0(p)).toBeLessThanOrEqual(bound)
+    }
+    expect(rigPose(0, 0, 'grip', -0.3, 0)).toEqual(rigPose(0, 0, 'grip', -0.3, 5))
+    expect(rigPose(0, 0, 'folded', null, 0)).toEqual(rigPose(0, 0, 'folded', null, 5))
+  })
+
+  it('every pose is deterministic and exactly translation-covariant', () => {
+    const kinds = ['idle', 'grip', 'reach', 'limp', 'folded'] as const
+    const cx = 90.5
+    const cy = -33.25
+    for (const kind of kinds) {
+      expect(rigPose(7, 7, kind, -0.4, 0.3)).toEqual(rigPose(7, 7, kind, -0.4, 0.3))
+      const at0 = rigPose(0, 0, kind, -0.4, 0.3)
+      const atC = rigPose(cx, cy, kind, -0.4, 0.3)
+      at0.forEach((l, i) =>
+        l.points.forEach((p, j) => {
+          expect(atC[i].points[j].x).toBeCloseTo(p.x + cx, 6)
+          expect(atC[i].points[j].y).toBeCloseTo(p.y + cy, 6)
+        }))
+    }
   })
 })

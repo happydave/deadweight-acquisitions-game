@@ -185,8 +185,16 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     miner so legs sit behind bodies), called inside `update()`'s WI-794 pause region so legs
     freeze with the sim. LOD skips off-screen / zoomed-out / hidden miners. No new state; nothing
     here touches simulation or persistence. `minerRig` also exports `MAX_GRIPPABLE_ASTEROID_RADIUS`
-    (leg-span → max grippable radius) as WI 746's size-gate input. State poses (grip/limp/hauled),
-    condition-driven shedding, and final art are the later 801 stages (WI 806–808).
+    (leg-span → max grippable radius) as WI 746's size-gate input.
+  - State poses (WI 806, 801 stage 3): `stateToPoseKind(state)` maps each miner state to a
+    `MinerPoseKind` — **grip** (attaching/mining/ejecting-net: legs reach further on the
+    asteroid-facing side of `attachAngle`), **reach** (net-starved/beaconing/stuck: splayed
+    wider), **limp** (drifting/dark: retracted with a bounded `gameClock`-driven sway, frozen by
+    pause), **folded** (station-stored/repair: tucked in), else **idle**. `rigPose(cx,cy,kind,
+    attachAngle,time)` applies them; `defaultRigPose` is the idle case. Facing is derived, not
+    stored (the body stays un-rotated). F9 shows the pose kind per miner. The **hauled-on-hull**
+    pose is deferred to WI 811 (paired with WI 745); condition-driven shedding is WI 807; final
+    art WI 808.
   - Inputs: `updateMining(dt, asteroid)` call from SpaceScene when state is `'mining'`
   - Outputs: `selectedAutoMiner` store; emits `'net-ejected'` (CargoNet instance), `'beacon-emitted'` ({id, x, y})
   - State machine: `in-transit` → `deploying` → `attaching` → `mining` → `ejecting-net` → `mining` | `net-starved`; also `standby-beaconing` (asteroid depleted, or battery ≤10% — a mining miner starts beaconing at ≤20% while still working, then stops mining at ≤10%), `drifting` (attach retry), `stuck` (retries exhausted with no free slot to recover into; with a free slot the miner is recovered to `in-transit` instead and its asteroid enters an attach cooldown — see `ATTACH_COOLDOWN_MS`), `dark` (battery exhausted — beacon silent, recoverable by manual dispatch). `beaconReason` (`depleted` | `low-battery` | `stuck`) records why the miner is advertising.

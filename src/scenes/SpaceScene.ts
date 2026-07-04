@@ -105,7 +105,8 @@ import { flybyScale, asteroidProximityRadius, keplerianRate, toCartesian, fromCa
 import { effectivePrice } from '../world/infrastructure'
 import { attachDrawPos, attachOffsetVec, bearingTo } from '../world/minerAttach'
 import {
-  defaultRigPose,
+  rigPose,
+  stateToPoseKind,
   shouldDrawLegs,
   MINER_LEG_COLOR,
   MINER_LEG_WIDTH,
@@ -1971,8 +1972,9 @@ export class SpaceScene extends Phaser.Scene {
       if (!miner.visible) continue
       const br = miner.beaconReason ? ` ${miner.beaconReason}` : ''
       const noFit = this.lastNoFitTargets.has(miner.id) ? ' no-fit' : ''
+      const pose = stateToPoseKind(miner.state) // WI 806: current leg pose kind
       label(`m:${miner.id}`, miner.x, miner.y - 10,
-        `${miner.state} c${Math.round(miner.condition * 100)} b${Math.round(miner.battery)}${br}${noFit}`,
+        `${miner.state} c${Math.round(miner.condition * 100)} b${Math.round(miner.battery)}${br}${noFit} ~${pose}`,
         '#aaddee')
     }
     for (const net of this.cargoNets) {
@@ -2045,7 +2047,10 @@ export class SpaceScene extends Phaser.Scene {
     gfx.lineStyle(MINER_LEG_WIDTH, MINER_LEG_COLOR, 1)
     for (const miner of this.autoMiners) {
       if (!shouldDrawLegs(miner.visible, zoom, view, miner.x, miner.y)) continue
-      for (const leg of defaultRigPose(miner.x, miner.y)) {
+      // WI 806: pose the legs to the miner's state (grip/reach/limp/folded/idle); gameClock
+      // drives the limp sway and is frozen by the help-pause. attachAngle orients the grip.
+      const kind = stateToPoseKind(miner.state)
+      for (const leg of rigPose(miner.x, miner.y, kind, miner.attachAngle, this.gameClock)) {
         const p = leg.points
         gfx.beginPath()
         gfx.moveTo(p[0].x, p[0].y)

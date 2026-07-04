@@ -7,6 +7,9 @@
 // module. The exported leg-span -> max-grippable-radius relationship is WI 746's size-gate input
 // (initial proportion is a placeholder, calibrated when 746 is designed — design R4).
 
+import type { AutoMinerState } from '../entities/AutoMiner'
+import { DEFAULT_ATTACH_ANGLE } from './minerAttach'
+
 export const MINER_LEG_COUNT = 8
 
 /** Leg stroke colour and width — matches the darker leg tone baked into the WI 804 silhouette. */
@@ -51,12 +54,63 @@ export function legRootAngle(i: number, legCount: number = MINER_LEG_COUNT): num
   return (i / legCount) * Math.PI * 2
 }
 
+// WI 806: pose kinds and the per-state modulation of the idle leg build. Each kind scales the
+// segment reach and knee bend (and, for grip, an inward asymmetry; for limp, a time sway), so
+// every pose stays exactly translation-covariant and deterministic given its inputs.
+export type MinerPoseKind = 'idle' | 'grip' | 'reach' | 'limp' | 'folded'
+
+/** How far the *reach* (agitated) pose extends legs vs idle. */
+export const REACH_EXTEND = 1.25
+/** How far the *folded* (station) pose retracts legs vs idle. */
+export const FOLD_RETRACT = 0.5
+/** How far the *limp* pose retracts legs vs idle (before sway). */
+export const LIMP_RETRACT = 0.85
+/** Grip reach asymmetry: legs pointing at the asteroid extend by up to this fraction more,
+ *  outward-pointing legs by that much less, reading as the miner clutching the rock. */
+export const GRIP_ASYMMETRY = 0.35
+/** Limp sway amplitude (world px on the knee offset) and rate; the sway is bounded by the
+ *  amplitude and driven by the scene clock (frozen by pause, cosmetic across reload). */
+export const LIMP_SWAY_AMP = 2.5
+export const LIMP_SWAY_FREQ = 2.5
+export const LIMP_SWAY_PHASE = 0.8
+
+/** Map a miner's state to its leg pose. Pure; the sole state→pose contract. */
+export function stateToPoseKind(state: AutoMinerState): MinerPoseKind {
+  switch (state) {
+    case 'attaching':
+    case 'mining':
+    case 'ejecting-net':
+      return 'grip'
+    case 'net-starved':
+    case 'standby-beaconing':
+    case 'stuck':
+      return 'reach'
+    case 'drifting':
+    case 'dark':
+      return 'limp'
+    case 'station-stored':
+    case 'station-repair':
+      return 'folded'
+    default:
+      return 'idle' // in-transit / deploying (hidden; hauled-on-hull is WI 811)
+  }
+}
+
 /**
- * The default (idle) pose for all legs, centred at (cx, cy). Static and position-derived: each
- * point is (centre + a fixed leg-local offset), which makes the pose deterministic and exactly
- * translation-covariant — posing at (cx, cy) equals posing at the origin then translating.
+ * The leg pose for a miner centred at (cx, cy) in the given `kind`. `attachAngle` orients the
+ * grip toward the asteroid (its centre lies inward, at `attachAngle + π`; null → the legacy
+ * default angle); `time` drives only the bounded limp sway. Every point is (centre + a leg-local
+ * offset that does not depend on the centre), so the pose is exactly translation-covariant, and
+ * it is deterministic given (kind, attachAngle, time).
  */
-export function defaultRigPose(cx: number, cy: number): LegPose[] {
+export function rigPose(
+  cx: number,
+  cy: number,
+  kind: MinerPoseKind,
+  attachAngle: number | null,
+  time: number,
+): LegPose[] {
+  const inward = (attachAngle ?? DEFAULT_ATTACH_ANGLE) + Math.PI
   const legs: LegPose[] = []
   for (let i = 0; i < MINER_LEG_COUNT; i++) {
     const a = legRootAngle(i)
@@ -64,21 +118,60 @@ export function defaultRigPose(cx: number, cy: number): LegPose[] {
     const dirY = Math.sin(a)
     const perpX = -dirY
     const perpY = dirX
+
+    let seg1 = MINER_LEG_SEG1
+    let seg2 = MINER_LEG_SEG2
+    let bend = MINER_LEG_KNEE_BEND
+
+    switch (kind) {
+      case 'reach':
+        seg1 *= REACH_EXTEND
+        seg2 *= REACH_EXTEND
+        bend *= 1.4
+        break
+      case 'folded':
+        seg1 *= FOLD_RETRACT
+        seg2 *= FOLD_RETRACT
+        bend = -MINER_LEG_KNEE_BEND * 1.5 // tuck the knee back toward the body
+        break
+      case 'grip': {
+        const align = Math.cos(a - inward) // +1 pointing at the rock, -1 pointing away
+        const g = 1 + GRIP_ASYMMETRY * align
+        seg1 *= g
+        seg2 *= g
+        bend = MINER_LEG_KNEE_BEND * (1 + 0.5 * align) // wrap tighter on the inward side
+        break
+      }
+      case 'limp':
+        seg1 *= LIMP_RETRACT
+        seg2 *= LIMP_RETRACT
+        bend = MINER_LEG_KNEE_BEND + LIMP_SWAY_AMP * Math.sin(time * LIMP_SWAY_FREQ + i * LIMP_SWAY_PHASE)
+        break
+      case 'idle':
+      default:
+        break
+    }
+
     const rootR = MINER_BODY_RADIUS
-    const kneeR = rootR + MINER_LEG_SEG1
-    const tipR = kneeR + MINER_LEG_SEG2
+    const kneeR = rootR + seg1
+    const tipR = kneeR + seg2
     legs.push({
       points: [
         { x: cx + dirX * rootR, y: cy + dirY * rootR },
-        {
-          x: cx + dirX * kneeR + perpX * MINER_LEG_KNEE_BEND,
-          y: cy + dirY * kneeR + perpY * MINER_LEG_KNEE_BEND,
-        },
+        { x: cx + dirX * kneeR + perpX * bend, y: cy + dirY * kneeR + perpY * bend },
         { x: cx + dirX * tipR, y: cy + dirY * tipR },
       ],
     })
   }
   return legs
+}
+
+/**
+ * The default (idle) pose — the WI 805 static splay, now expressed as the idle case of
+ * `rigPose`. Kept for callers/tests that want the resting pose directly.
+ */
+export function defaultRigPose(cx: number, cy: number): LegPose[] {
+  return rigPose(cx, cy, 'idle', null, 0)
 }
 
 /** Camera zoom at/above which legs are drawn; below it, only the body renders (LOD). */
