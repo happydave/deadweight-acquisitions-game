@@ -111,6 +111,7 @@ import {
   shouldDrawLegs,
   MINER_LEG_COLOR,
   MINER_LEG_WIDTH,
+  type AsteroidGrip,
 } from '../world/minerRig'
 import { stepToward, SHIP_SETTLE_SPEED } from '../world/arrivalSettle'
 import { deployTransform, DEPLOY_SEQ_DURATION } from '../world/deployChoreography'
@@ -2096,7 +2097,14 @@ export class SpaceScene extends Phaser.Scene {
       // hauled miner orients by its hauler's heading instead (WI 811).
       const kind = stateToPoseKind(miner.state)
       const orient = kind === 'hauled' ? (this.haulOrientByMiner.get(miner.id) ?? miner.attachAngle) : miner.attachAngle
-      for (const leg of rigPose(miner.x, miner.y, kind, orient, this.gameClock, miner.condition)) {
+      // WI 816: for a gripping miner, hand the poser the attached asteroid's centre + current
+      // displayed radius so the legs wrap its rim; other states / a missing asteroid → null.
+      let grip: AsteroidGrip | null = null
+      if (kind === 'grip' && miner.asteroidId) {
+        const ast = this.asteroidMap.get(miner.asteroidId)
+        if (ast) grip = { x: ast.x, y: ast.y, radius: ast.displayWidth / 2 }
+      }
+      for (const leg of rigPose(miner.x, miner.y, kind, orient, this.gameClock, miner.condition, grip)) {
         const p = leg.points
         gfx.beginPath()
         gfx.moveTo(p[0].x, p[0].y)

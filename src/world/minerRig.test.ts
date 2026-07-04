@@ -242,3 +242,81 @@ describe('minerRig — condition-driven shedding (WI 807)', () => {
     expect(rigPose(3, 4, 'grip', -0.5, 0.2)).toEqual(rigPose(3, 4, 'grip', -0.5, 0.2, 1))
   })
 })
+
+describe('minerRig — asteroid grip wrap (WI 816)', () => {
+  // Miner at origin, asteroid centre to the left; attachAngle 0 (surface dir A→M is +x).
+  // Grip axis M→A is π, so the near rim point sits on the +x side of the asteroid centre.
+  const ax = -10
+  const ay = 0
+  const grip = (radius: number) => ({ x: ax, y: ay, radius })
+  const rimDist = (p: { x: number; y: number }) => Math.hypot(p.x - ax, p.y - ay)
+  // Signed angle a−b in (−π, π].
+  const diff = (a: number, b: number) => {
+    let d = (a - b) % (Math.PI * 2)
+    if (d <= -Math.PI) d += Math.PI * 2
+    if (d > Math.PI) d -= Math.PI * 2
+    return d
+  }
+  // Offset of a tip about the asteroid centre from the near-point direction (A→M = 0 here).
+  const tipOffset = (p: { x: number; y: number }) => Math.abs(diff(Math.atan2(p.y - ay, p.x - ax), 0))
+  const finiteLegs = (legs: { points: { x: number; y: number }[] }[]) =>
+    legs.every(l => l.points.every(p => Number.isFinite(p.x) && Number.isFinite(p.y)))
+
+  it('lands the inward legs (3,4,5) on the asteroid rim, with leg 4 at the near point', () => {
+    const legs = rigPose(0, 0, 'grip', 0, 0, 1, grip(8))
+    for (const i of [3, 4, 5]) expect(rimDist(legs[i].points[2])).toBeCloseTo(8, 1)
+    // Leg 4 points straight at the rock → its tip is the closest rim point, A + R·(A→M).
+    expect(legs[4].points[2].x).toBeCloseTo(ax + 8, 1)
+    expect(legs[4].points[2].y).toBeCloseTo(0, 1)
+  })
+
+  it('wraps further around a smaller rock: tip spread grows as radius shrinks', () => {
+    const small = rigPose(0, 0, 'grip', 0, 0, 1, grip(8))
+    const large = rigPose(0, 0, 'grip', 0, 0, 1, grip(12))
+    // Leg 3 is a reachable tangential wrapper for both radii; its rim offset is wider on the
+    // smaller rock (spread ~ legReach / R).
+    expect(rimDist(small[3].points[2])).toBeCloseTo(8, 1) // reachable → on rim
+    expect(rimDist(large[3].points[2])).toBeCloseTo(12, 1)
+    expect(tipOffset(small[3].points[2])).toBeGreaterThan(tipOffset(large[3].points[2]))
+  })
+
+  it('braces at finite full extension for an unreachable (over-limit) rock', () => {
+    const legs = rigPose(0, 0, 'grip', 0, 0, 1, grip(1000))
+    expect(finiteLegs(legs)).toBe(true)
+    // A wrapping leg that cannot reach the far rim extends to its full two-segment length.
+    const braced = legs[4].points
+    const rootToTip = Math.hypot(braced[2].x - braced[0].x, braced[2].y - braced[0].y)
+    expect(rootToTip).toBeCloseTo(MINER_LEG_SEG1 + MINER_LEG_SEG2, 4)
+  })
+
+  it('bows the knee outward (away from the rock) so the limb reads concave', () => {
+    const legs = rigPose(0, 0, 'grip', 0, 0, 1, grip(8))
+    // Leg 4's knee sits further from the asteroid centre than the straight root→tip chord midpoint.
+    const [root, knee, tip] = legs[4].points
+    const mid = { x: (root.x + tip.x) / 2, y: (root.y + tip.y) / 2 }
+    expect(rimDist(knee)).toBeGreaterThan(rimDist(mid))
+  })
+
+  it('falls back to the legacy grip when no geometry (null or radius 0) is supplied', () => {
+    expect(rigPose(0, 0, 'grip', -0.5, 0, 1)).toEqual(rigPose(0, 0, 'grip', -0.5, 0, 1, null))
+    expect(rigPose(0, 0, 'grip', -0.5, 0, 1, grip(0))).toEqual(rigPose(0, 0, 'grip', -0.5, 0, 1, null))
+  })
+
+  it('ignores grip geometry for non-grip poses', () => {
+    expect(rigPose(3, 4, 'limp', 0.2, 0.5, 1, grip(8))).toEqual(rigPose(3, 4, 'limp', 0.2, 0.5, 1, null))
+    expect(rigPose(3, 4, 'idle', null, 0, 1, grip(8))).toEqual(rigPose(3, 4, 'idle', null, 0, 1, null))
+  })
+
+  it('is deterministic and translation-covariant with the asteroid moved alongside', () => {
+    const cx = 40.5
+    const cy = -12.25
+    expect(rigPose(0, 0, 'grip', 0, 0, 1, grip(8))).toEqual(rigPose(0, 0, 'grip', 0, 0, 1, grip(8)))
+    const at0 = rigPose(0, 0, 'grip', 0, 0, 1, { x: ax, y: ay, radius: 8 })
+    const atC = rigPose(cx, cy, 'grip', 0, 0, 1, { x: ax + cx, y: ay + cy, radius: 8 })
+    at0.forEach((l, i) =>
+      l.points.forEach((p, j) => {
+        expect(atC[i].points[j].x).toBeCloseTo(p.x + cx, 6)
+        expect(atC[i].points[j].y).toBeCloseTo(p.y + cy, 6)
+      }))
+  })
+})
