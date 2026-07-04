@@ -112,6 +112,11 @@ import {
   shouldDrawLegs,
   MINER_LEG_COLOR,
   MINER_LEG_WIDTH,
+  MINER_LEG_ATLAS_KEY,
+  MINER_LEG_ATLAS_FRAME,
+  MINER_LEG_FRAME_HEIGHT,
+  MINER_LEG_SPRITE_WIDTH,
+  MINER_LEG_ROPE_POINTS,
   type AsteroidGrip,
 } from '../world/minerRig'
 import { stepToward, SHIP_SETTLE_SPEED } from '../world/arrivalSettle'
@@ -156,6 +161,42 @@ const STAR_LAYERS = [
 const SELECTION_RING_COLOR = 0x44ffaa
 const SELECTION_RING_RADIUS = 20
 const SELECTION_RING_ALPHA = 0.8
+
+// WI 817: resample a leg polyline into `n` points evenly spaced by arc length, returned in a
+// rope's local space (each point = (world − root) / scale). Even arc spacing makes the leg
+// texture map ~proportionally along the bent limb. Degenerate (zero-length) legs collapse to the
+// root so the rope stays finite.
+function resampleLocal(
+  pts: { x: number; y: number }[],
+  n: number,
+  root: { x: number; y: number },
+  scale: number,
+): { x: number; y: number }[] {
+  const segLen: number[] = []
+  let total = 0
+  for (let i = 0; i < pts.length - 1; i++) {
+    const d = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y)
+    segLen.push(d)
+    total += d
+  }
+  const toLocal = (p: { x: number; y: number }) => ({ x: (p.x - root.x) / scale, y: (p.y - root.y) / scale })
+  if (total < 1e-6) return new Array(n).fill(0).map(() => toLocal(pts[0]))
+  const out: { x: number; y: number }[] = []
+  for (let k = 0; k < n; k++) {
+    let target = (total * k) / (n - 1)
+    let seg = 0
+    while (seg < segLen.length - 1 && target > segLen[seg]) {
+      target -= segLen[seg]
+      seg++
+    }
+    const t = segLen[seg] > 1e-6 ? target / segLen[seg] : 0
+    out.push(toLocal({
+      x: pts[seg].x + (pts[seg + 1].x - pts[seg].x) * t,
+      y: pts[seg].y + (pts[seg + 1].y - pts[seg].y) * t,
+    }))
+  }
+  return out
+}
 
 const PROXIMITY_PLANET_RADIUS = 600
 const PROXIMITY_BASE_RADIUS = 250
@@ -230,6 +271,9 @@ export class SpaceScene extends Phaser.Scene {
   // body. Created in create() before any dynamic miner.
   private minerRigGfx: Phaser.GameObjects.Graphics | null = null
   private minerRigFrontGfx: Phaser.GameObjects.Graphics | null = null
+  // WI 817: pooled leg ropes (one per drawn leg) when the WI 818 leg atlas is loaded; grown on
+  // demand, reused each frame, tail hidden. Empty (and unused) in the stroke-fallback path.
+  private minerLegRopes: Phaser.GameObjects.Rope[] = []
   // WI 811: heading (radians) of the hauler each carried (in-transit) miner clings to, so the
   // rig draws its `hauled` legs trailing behind travel. Rebuilt each frame; transient.
   private haulOrientByMiner: Map<string, number> = new Map()
@@ -2101,6 +2145,10 @@ export class SpaceScene extends Phaser.Scene {
     const view = cam.worldView
     back.lineStyle(MINER_LEG_WIDTH, MINER_LEG_COLOR, 1)
     front.lineStyle(MINER_LEG_WIDTH, MINER_LEG_COLOR, 1)
+    // WI 817: when the leg atlas is loaded, draw each full leg as a bendable textured rope on the
+    // front layer; otherwise fall back to the WI 819 two-pass vector strokes (tests never load it).
+    const useSprites = this.textures.exists(MINER_LEG_ATLAS_KEY)
+    let ropeCursor = 0
     const stroke = (gfx: Phaser.GameObjects.Graphics, pts: { x: number; y: number }[], from: number, to: number): void => {
       if (to - from < 1) return
       gfx.beginPath()
@@ -2124,16 +2172,43 @@ export class SpaceScene extends Phaser.Scene {
       }
       for (const leg of rigPose(miner.x, miner.y, kind, orient, this.gameClock, miner.condition, grip)) {
         const p = leg.points
-        if (grip && p.length === 3) {
-          // WI 819 two-pass: proximal (root→knee) in front of the rock, distal (knee→tip) behind.
+        if (useSprites && p.length === 3) {
+          this.drawLegRope(p, ropeCursor++)
+        } else if (grip && p.length === 3) {
+          // WI 819 two-pass fallback: proximal (root→knee) in front of the rock, distal behind.
           stroke(front, p, 0, 1)
           stroke(back, p, 1, 2)
         } else {
-          // Non-grip poses (and shed stubs) draw whole on the back layer, as before.
+          // Non-grip poses (and shed stubs) draw whole on the back layer.
           stroke(back, p, 0, p.length - 1)
         }
       }
     }
+    // Hide the unused tail of the rope pool.
+    for (let i = ropeCursor; i < this.minerLegRopes.length; i++) this.minerLegRopes[i].setVisible(false)
+  }
+
+  // WI 817: configure the `slot`-th pooled leg rope to the whole-leg sprite along polyline `pts`
+  // ([root, knee, tip]). The rope strip width == frame height, so we scale the rope by
+  // width/frameHeight and express its points in that scaled local space, giving a
+  // MINER_LEG_SPRITE_WIDTH-wide leg of the true world length (decoupled). Front layer, on top.
+  private drawLegRope(pts: { x: number; y: number }[], slot: number): void {
+    const scale = MINER_LEG_SPRITE_WIDTH / MINER_LEG_FRAME_HEIGHT
+    const root = pts[0]
+    // Resample the leg into evenly-arc-spaced points (smooth bend + even texture map), in the
+    // rope's local space (world offset from the root, divided by the rope scale).
+    const local = resampleLocal(pts, MINER_LEG_ROPE_POINTS, root, scale)
+    let rope = this.minerLegRopes[slot]
+    if (!rope) {
+      rope = this.add.rope(0, 0, MINER_LEG_ATLAS_KEY, MINER_LEG_ATLAS_FRAME, local)
+      rope.setDepth(DEPTH_LEG_FRONT)
+      this.minerLegRopes[slot] = rope
+    }
+    rope.setPosition(root.x, root.y)
+    rope.setScale(scale)
+    rope.setPoints(local)
+    rope.setDirty()
+    rope.setVisible(true)
   }
 
   private drawTethers(): void {

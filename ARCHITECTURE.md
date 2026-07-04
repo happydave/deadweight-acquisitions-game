@@ -39,8 +39,9 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
   - Inputs: preloads the generated asset-harness atlases — `dwa_ships`
     (frames `hauler`, `miner`), `dwa_station` (frames `hub`, `tank`, `habitat`,
     `solar`, `dock`), `dwa_asteroids` (frames `iron`, `ice`, `silicates`,
-    `rare-metals`, `unknown`), `dwa_planet` (frames `planet-0`..`planet-7`), and
-    `dwa_miner` (frame `autominer` — the spider-miner body/head, WI 808/813). All
+    `rare-metals`, `unknown`), `dwa_planet` (frames `planet-0`..`planet-7`),
+    `dwa_miner` (frame `autominer` — the spider-miner body/head, WI 808/813), and
+    `dwa_miner_leg` (frame `leg_segment` — the whole-leg sprite, WI 817/818). All
     Apache/MIT (Z-Image clean stack).
   - Outputs: transitions to MainMenuScene
 
@@ -223,6 +224,15 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     - *Deploy teleport fix (WI 819):* `performDeploy` tweens a progress value and lerps the miner
       from the ship to the **live** `gripAnchor` each frame (asteroids orbit), ending exactly on
       it, so there is no snap on the deploy→attaching handoff.
+    - *Leg sprites (WI 817/818):* when the `dwa_miner_leg` atlas is loaded, `drawMinerRig` draws
+      each leg as one pooled bendable `Rope` (frame `leg_segment`, a whole-leg knuckle→drill with
+      teeth) on the front layer, instead of the strokes. The rope strip width equals the frame
+      height, so it is scaled by `MINER_LEG_SPRITE_WIDTH / MINER_LEG_FRAME_HEIGHT` with points in
+      that scaled local space (`resampleLocal`) — a fixed-width leg of the true world length. The
+      pool is grown on demand, tail-hidden, LOD-culled, and frozen by the pause. Absent atlas →
+      the WI 819 stroke two-pass fallback (which tests exercise). Single depth (on top), so sprite
+      mode does not use the 819 front/back split; shed stubs stay strokes. Teeth-facing flip is a
+      deferred knob. No schema change.
   - Arm-shedding (WI 807, 801 stage 4): legs break off as `condition` drops and regrow on
     repair — presence derives from the persisted `condition` (no schema). `presentLegCount`
     (all legs at/above `CONDITION_GRACE_THRESHOLD`, a symmetric floor `MIN_LEGS_AT_CAP` at/below
@@ -553,7 +563,7 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
 3. MainMenuScene.create(): GameSaveService.hasSave() determines button layout
 4. Player clicks CONTINUE or NEW GAME → SpaceScene starts
 5. SpaceScene.create():
-   a. Procedural textures generated as fallbacks (miner, net, base circle, asteroid circles, planet); when the preloaded atlases are present the hauler (`dwa_ships`), base station (`dwa_station`), asteroids (`dwa_asteroids`), planet (`dwa_planet`), and miner body (`dwa_miner`) render from them instead
+   a. Procedural textures generated as fallbacks (miner, net, base circle, asteroid circles, planet) + vector-stroke legs; when the preloaded atlases are present the hauler (`dwa_ships`), base station (`dwa_station`), asteroids (`dwa_asteroids`), planet (`dwa_planet`), miner body (`dwa_miner`), and miner legs (`dwa_miner_leg`, drawn as ropes) render from them instead
    b. GameSaveService.load() → if save exists: loadFromSave(save); else: spawnWorld() using worldGenerator.generateWorld(worldSeed)
    c. Camera configured; input handlers attached; beforeunload handler registered
 ```

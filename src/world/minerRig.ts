@@ -13,9 +13,21 @@ import { DEFAULT_ATTACH_ANGLE } from './minerAttach'
 
 export const MINER_LEG_COUNT = 8
 
-/** Leg stroke colour and width — matches the darker leg tone baked into the WI 804 silhouette. */
+/** Leg stroke colour and width — matches the darker leg tone baked into the WI 804 silhouette.
+ *  Used for the vector-stroke fallback when the WI 818 leg atlas is absent. */
 export const MINER_LEG_COLOR = 0x2f4560
 export const MINER_LEG_WIDTH = 2
+
+/** WI 817: the asset-harness leg sprite (WI 818) — one whole-leg frame drawn as a bendable rope
+ *  per leg. Frame is 256×88, long-axis +x (knuckle→drill), pivot ≈ (0.18, 0.5), teeth on +y. */
+export const MINER_LEG_ATLAS_KEY = 'dwa_miner_leg'
+export const MINER_LEG_ATLAS_FRAME = 'leg_segment'
+export const MINER_LEG_FRAME_HEIGHT = 88
+/** On-screen leg width (world px) for the sprite rope; the rope is scaled so its strip (= frame
+ *  height) renders at this width, decoupling width from the leg's world length. */
+export const MINER_LEG_SPRITE_WIDTH = 4
+/** Points the leg polyline is resampled to for a smooth rope bend + even texture map. */
+export const MINER_LEG_ROPE_POINTS = 9
 
 /** World-space radius at which legs root on the body (the WI 804 hex-hub edge). */
 export const MINER_BODY_RADIUS = 5.5

@@ -18,6 +18,10 @@ export class BootScene extends Phaser.Scene {
     // Radially-symmetric crusher hub; single frame 'autominer'. The articulated legs stay
     // procedural (WI 805-807) and pose over this body. Integration = WI 808.
     this.load.atlas('dwa_miner', 'assets/dwa_miner.png', 'assets/dwa_miner.json')
+    // Generated spider-miner leg sprite (asset-harness WI 818). One whole-leg frame 'leg_segment'
+    // (knuckle->drill, teeth inner edge); WI 817 draws it as a bendable rope per leg over the
+    // procedural rig geometry, falling back to vector strokes when this atlas is absent.
+    this.load.atlas('dwa_miner_leg', 'assets/dwa_miner_leg.png', 'assets/dwa_miner_leg.json')
     // Generated flame sprite (asset-harness vfx, additive on black) for the thruster plume.
     this.load.image('fx-flame', 'assets/fx_flame.png')
     // Generated thruster SFX (asset-harness audio: Stable Audio 3 -> ffmpeg). Loop burn bed +
