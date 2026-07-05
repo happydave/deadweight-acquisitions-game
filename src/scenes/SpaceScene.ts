@@ -1,10 +1,10 @@
 import Phaser from 'phaser'
-import { shipHasFreeMediumSlot, shipHasFreeSmallSlot, shipCarriesScanner } from './dispatchLogic'
+import { shipHasFreeMediumSlot, shipHasFreeSmallSlot, shipCarriesScanner, shipCarriesCharge } from './dispatchLogic'
 import {
   taskValue, mineOreValue, batteryRescueUrgency, assignByValue, netPriority, preemptionMargin,
   shouldReturnToBase, RETURN_FUEL_MARGIN,
   type Candidate,
-  MINER_EQUIP_VALUE, NET_CONTENTS_VALUE, RESCUE_BASE, SCAN_BASE_VALUE, EMPTY_MINER_BONUS,
+  MINER_EQUIP_VALUE, NET_CONTENTS_VALUE, RESCUE_BASE, SCAN_BASE_VALUE, FRACTURE_BASE_VALUE, EMPTY_MINER_BONUS,
 } from './dispatchValue'
 import { checkNoUnnecessaryIdleness, checkNoStranding } from './dispatchInvariants'
 // Dispatch-policy helpers are owned by the Dispatcher module (WI 755); it re-exports them
@@ -300,6 +300,9 @@ export class SpaceScene extends Phaser.Scene {
   private eventSeed = 0
   private metricsSampleAccumulator = 0
   private shipScanStart = new Map<string, number>()
+  // WI 840: fracture-hauler ids whose charge-delivery choreography has begun this arrival, so the
+  // scene fires the 745 verb + schedules detonation exactly once per delivery.
+  private shipChargeDeliveryStarted = new Set<string>()
   private priceSeries: Record<ResourceType, PriceSample[]> = {
     iron: [], ice: [], silicates: [], 'rare-metals': [],
   }
@@ -1081,6 +1084,7 @@ export class SpaceScene extends Phaser.Scene {
     }
     ship.asteroidTarget = null
     ship.isScanJob = false
+    ship.isFractureJob = false
     ship.target = null
     ship.assignedTask = null
     ship.shipState = 'idle'
@@ -1092,6 +1096,8 @@ export class SpaceScene extends Phaser.Scene {
     // transient so it can't linger and block future return/collect (defensive; the normal path
     // auto-clears when the sequence finishes).
     this.shipDeploySeq.delete(ship.id)
+    this.shipChargeDeliveryStarted.delete(ship.id) // WI 840: delivery over
+    ship.isFractureJob = false
     // Late dock reservation (WI 758): travel to the base now; a dock is reserved only on arrival
     // (in the begin-unloading handler), so an owned dock never sits reserved during the transit.
     ship.departForBase()
@@ -1418,6 +1424,9 @@ export class SpaceScene extends Phaser.Scene {
 
     // Reconcile stale scan-designation claims (re-queue any whose hauler was lost/diverted).
     this.reconcileScanClaims()
+    // Same for fracture claims (also recovers a claim reloaded mid-delivery — isFractureJob is not
+    // persisted, so the charge sits in the slot and the re-queued designation is re-served).
+    this.reconcileFractureClaims()
 
     // Defensive designation cleanup (formerly inside the mine/scan dispatch loops): retire
     // queued mine designations whose asteroid is gone, and drop queued scan designations whose
@@ -1427,6 +1436,8 @@ export class SpaceScene extends Phaser.Scene {
       const ast = this.asteroidMap.get(d.asteroidId)
       if (d.kind === 'mine' && !ast) this.retireDesignationsForAsteroid(d.asteroidId)
       else if (d.kind === 'scan' && (!ast || ast.scanned)) this.removeDesignation(d.asteroidId, 'scan')
+      // WI 840: drop a queued fracture designation whose asteroid is gone or (somehow) grippable.
+      else if (d.kind === 'fracture' && (!ast || isGrippableRadius(asteroidRadius(ast.sizeCategory)))) this.removeDesignation(d.asteroidId, 'fracture')
     }
 
     // Unified dispatch (WI 755 core) + value-based assignment (WI 756): rebuild the task list
@@ -1524,6 +1535,19 @@ export class SpaceScene extends Phaser.Scene {
           served: this.ships.some(s => s.isScanJob && s.asteroidTarget?.id === d.asteroidId),
         }
       })
+    const fractureDesignations = this.designations
+      .filter(d => d.kind === 'fracture' && d.status === 'queued')
+      .map(d => {
+        const ast = this.asteroidMap.get(d.asteroidId)
+        return {
+          asteroidId: d.asteroidId,
+          owner: DEFAULT_OWNER,
+          asteroidExists: ast !== undefined,
+          // WI 840: fracture is for ungrippable rocks only — the dual of the WI 838 mine gate.
+          ungrippable: ast !== undefined && !isGrippableRadius(asteroidRadius(ast.sizeCategory)),
+          served: this.ships.some(s => s.isFractureJob && s.asteroidTarget?.id === d.asteroidId),
+        }
+      })
     const miners = this.autoMiners.map(m => {
       const actionableAtAsteroid =
         m.state === 'standby-beaconing' ||
@@ -1547,7 +1571,7 @@ export class SpaceScene extends Phaser.Scene {
       collectable: n.designatedForCollection && n.freeOrbitalRadius !== null && n.state === 'full-tethered',
       beingCollected: [...this.shipNetRecoveryTargets.values()].includes(n.id),
     }))
-    return { mineDesignations, scanDesignations, miners, nets }
+    return { mineDesignations, scanDesignations, fractureDesignations, miners, nets }
   }
 
   /** Transfer floor (planet radius + margin) — shared by every priced trip (WI 756). */
@@ -1635,10 +1659,12 @@ export class SpaceScene extends Phaser.Scene {
 
   /** Is `ship` a preemption candidate (WI 757): committed to a dispatch task, in an early tasked
    *  transit (not a mid-arrival-work state), and not in a committed terminal maneuver phase.
-   *  Scan jobs are excluded (cheap, and releasing one would need a drawn scanner returned). */
+   *  Scan jobs are excluded (cheap, and releasing one would need a drawn scanner returned). Fracture
+   *  jobs are likewise excluded (WI 840): a drawn charge would have to be returned, and keeping the
+   *  single consumption point at detonation makes the R1 charge-return accounting trivial. */
   private isPreemptibleShip(ship: Ship): boolean {
     const t = ship.assignedTask
-    if (!t || t.kind === 'scan') return false
+    if (!t || t.kind === 'scan' || t.kind === 'fracture') return false
     const s = ship.shipState
     if (s !== 'traveling-to-asteroid' && s !== 'fetching-station-miner' && s !== 'responding-to-beacon') return false
     const phase = ship.maneuverPhaseInfo()?.phase
@@ -1681,6 +1707,11 @@ export class SpaceScene extends Phaser.Scene {
         const a = this.asteroidMap.get(task.targetId)
         if (!a) return null
         return at(a.x, a.y, taskValue({ kind: 'scan', oreValue: SCAN_BASE_VALUE, riskUrgency: 0, playerIntent: true }))
+      }
+      case 'fracture': {
+        const a = this.asteroidMap.get(task.targetId)
+        if (!a) return null
+        return at(a.x, a.y, taskValue({ kind: 'fracture', oreValue: FRACTURE_BASE_VALUE, riskUrgency: 0, playerIntent: true }))
       }
       case 'recover': {
         const a = this.asteroidMap.get(task.targetId)
@@ -1725,6 +1756,13 @@ export class SpaceScene extends Phaser.Scene {
         if (this.base.scannerCount > 0 && shipHasFreeSmallSlot(ship)) return { viaBase: true, readinessBonus: 0 }
         return null
       }
+      case 'fracture': {
+        // Holds-a-charge capability (WI 840), mirroring the scanner: carry one, or fetch one from
+        // station storage into a free small slot. No charge available ⇒ cannot serve (task stays open).
+        if (shipCarriesCharge(ship)) return { viaBase: false, readinessBonus: 0 }
+        if (this.base.chargeCount > 0 && shipHasFreeSmallSlot(ship)) return { viaBase: true, readinessBonus: 0 }
+        return null
+      }
       case 'recover':
       case 'collect-net':
         return shipHasFreeMediumSlot(ship) ? { viaBase: false, readinessBonus: 0 } : null
@@ -1748,6 +1786,7 @@ export class SpaceScene extends Phaser.Scene {
     switch (task.kind) {
       case 'mine': this.executeMineTask(task.targetId, ship); break
       case 'scan': this.executeScanTask(task.targetId, ship); break
+      case 'fracture': this.executeFractureTask(task.targetId, ship); break
       case 'recover': this.executeRecoverTask(task.targetId, ship); break
       case 'collect-net': this.initiateCollectOrphanNet(task.targetId, ship); break
     }
@@ -1770,6 +1809,11 @@ export class SpaceScene extends Phaser.Scene {
         const d = this.designations.find(dd => dd.kind === 'mine' && dd.claimedByShipId === ship.id)
         if (d) this.releaseDesignation(d.id)
         this.shipPendingDesignationAsteroid.delete(ship.id)
+      } else if (t.kind === 'fracture') {
+        // Defensive (fracture is non-preemptible): un-claim and return any drawn charge (R1).
+        const d = this.designations.find(dd => dd.kind === 'fracture' && dd.claimedByShipId === ship.id)
+        if (d) this.releaseDesignation(d.id)
+        this.returnChargeToStorage(ship)
       } else if (t.kind === 'recover') {
         this.releaseReservationFor(ship, t.targetId) // free-orbit miner recovery; asteroid recovery reserves nothing
         this.shipMinerRecoveryTargets.delete(ship.id)
@@ -1781,6 +1825,7 @@ export class SpaceScene extends Phaser.Scene {
     ship.abortManeuver()
     ship.asteroidTarget = null
     ship.isScanJob = false
+    ship.isFractureJob = false
     ship.target = null
     ship.assignedTask = null
     ship.shipState = 'idle'
@@ -2482,6 +2527,10 @@ export class SpaceScene extends Phaser.Scene {
       this.addDesignation(cmd.asteroidId, 'scan')
     } else if (cmd.type === 'undesignateScan') {
       this.removeDesignation(cmd.asteroidId, 'scan')
+    } else if (cmd.type === 'designateFracture') {
+      this.addDesignation(cmd.asteroidId, 'fracture')
+    } else if (cmd.type === 'undesignateFracture') {
+      this.removeDesignation(cmd.asteroidId, 'fracture')
     } else if (cmd.type === 'purchaseScanner') {
       this.base.purchaseScanner()
     } else if (cmd.type === 'purchaseCharge') {
@@ -3208,16 +3257,18 @@ export class SpaceScene extends Phaser.Scene {
     ship.pushToStore()
   }
 
-  addDesignation(asteroidId: string, kind: 'mine' | 'scan' = 'mine'): void {
+  addDesignation(asteroidId: string, kind: 'mine' | 'scan' | 'fracture' = 'mine'): void {
     if (this.designations.some(d => d.asteroidId === asteroidId && d.kind === kind)) return
     if (kind === 'mine') {
       // Do not mine-designate an asteroid that already has a miner deployed/deploying there
       // (e.g. after an un-designate mid-delivery left it mined but un-designated).
       if (this.autoMiners.some(m => m.asteroidId === asteroidId)) return
-    } else {
+    } else if (kind === 'scan') {
       // Scanning an already-scanned asteroid is a no-op.
       if (this.asteroidMap.get(asteroidId)?.scanned) return
     }
+    // 'fracture' has no precondition (WI 840, design R2: not scan-gated — a player may gamble a
+    // charge on an unscanned large rock).
     const entry: MiningDesignation = { id: nanoid(), asteroidId, kind, status: 'queued', claimedByShipId: null }
     this.designations.push(entry)
     designationQueue.set([...this.designations])
@@ -3226,7 +3277,7 @@ export class SpaceScene extends Phaser.Scene {
     this.dispatcher.notify(DEFAULT_OWNER, kind, asteroidId)
   }
 
-  removeDesignation(asteroidId: string, kind?: 'mine' | 'scan'): void {
+  removeDesignation(asteroidId: string, kind?: 'mine' | 'scan' | 'fracture'): void {
     this.designations = this.designations.filter(
       d => d.asteroidId !== asteroidId || (kind !== undefined && d.kind !== kind),
     )
@@ -3235,6 +3286,7 @@ export class SpaceScene extends Phaser.Scene {
     if (kind === undefined) {
       this.dispatcher.cancel(DEFAULT_OWNER, 'mine', asteroidId)
       this.dispatcher.cancel(DEFAULT_OWNER, 'scan', asteroidId)
+      this.dispatcher.cancel(DEFAULT_OWNER, 'fracture', asteroidId)
     } else {
       this.dispatcher.cancel(DEFAULT_OWNER, kind, asteroidId)
     }
@@ -3296,6 +3348,25 @@ export class SpaceScene extends Phaser.Scene {
     if (reverted) designationQueue.set([...this.designations])
   }
 
+  /** Re-queue claimed fracture designations whose charge-hauler is no longer on the job (WI 840):
+   *  diverted, lost, or — since `isFractureJob` is not persisted — reloaded from a save mid-delivery.
+   *  The drawn charge remains in the (persisted) slot, so the re-queued designation is re-served by
+   *  that same charge-carrying hauler with no double-draw. Mirrors `reconcileScanClaims`. */
+  private reconcileFractureClaims(): void {
+    let reverted = false
+    for (const d of this.designations) {
+      if (d.kind !== 'fracture' || d.status !== 'claimed') continue
+      const ship = this.ships.find(s => s.id === d.claimedByShipId)
+      const onJob = !!ship && ship.isFractureJob && ship.asteroidTarget?.id === d.asteroidId
+      if (!onJob) {
+        d.status = 'queued'
+        d.claimedByShipId = null
+        reverted = true
+      }
+    }
+    if (reverted) designationQueue.set([...this.designations])
+  }
+
   /** Execute a scan task with the value-selected `hauler` (WI 756): use a carried scanner, or
    *  draw one from station storage (the ship was chosen with a free small slot when drawing). */
   private executeScanTask(asteroidId: string, hauler: Ship): void {
@@ -3343,6 +3414,106 @@ export class SpaceScene extends Phaser.Scene {
     ship.waitOrbitalAngle = null // reset park orbit used while scanning
     ship.shipState = 'idle'
     ship.pushToStore()
+  }
+
+  /** Execute a fracture task with the value-selected `hauler` (WI 840): carry a charge, or draw one
+   *  from station storage into a free small slot (mirrors the scanner draw); claim the designation
+   *  and travel to detonate it. Guards re-checked so a hauler already claimed this pass isn't reused. */
+  private executeFractureTask(asteroidId: string, hauler: Ship): void {
+    const designation = this.designations.find(d => d.kind === 'fracture' && d.status === 'queued' && d.asteroidId === asteroidId)
+    if (!designation) return
+    const asteroid = this.asteroidMap.get(asteroidId)
+    if (!asteroid || isGrippableRadius(asteroidRadius(asteroid.sizeCategory))) {
+      this.removeDesignation(asteroidId, 'fracture') // gone or (somehow) grippable — no longer fracturable
+      return
+    }
+    // A charge hauler is already en route to this asteroid.
+    if (this.ships.some(s => s.isFractureJob && s.asteroidTarget?.id === asteroidId)) return
+
+    const drawFromStorage = !shipCarriesCharge(hauler)
+    if (drawFromStorage && this.base.chargeCount <= 0) return // shortage — leave queued
+    if (!this.claimDesignation(designation.id, hauler.id)) return
+
+    if (drawFromStorage) {
+      const slot = hauler.attachmentPoints.find(ap => ap.size === 'small' && ap.payload === null)
+      if (!slot) {
+        this.releaseDesignation(designation.id)
+        return
+      }
+      slot.payload = { kind: 'charge' }
+      this.base.chargeCount--
+      this.base.pushToStore()
+    }
+    hauler.asteroidTarget = asteroid
+    hauler.isFractureJob = true
+    hauler.target = { x: asteroid.x, y: asteroid.y }
+    hauler.shipState = 'traveling-to-asteroid'
+    hauler.pushToStore()
+  }
+
+  /** Arrival of a charge-carrying hauler (WI 840): play the WI 745 delivery verb once, then fire the
+   *  detonation after the choreography. If the target vanished / became grippable / was un-designated
+   *  in transit, abort and return the charge (R1) rather than detonating. Idempotent per delivery. */
+  private performChargeDelivery(ship: Ship): void {
+    if (this.shipChargeDeliveryStarted.has(ship.id)) return
+    const asteroid = ship.asteroidTarget
+    const stillValid =
+      !!asteroid &&
+      this.asteroidMap.has(asteroid.id) &&
+      !isGrippableRadius(asteroidRadius(asteroid.sizeCategory)) &&
+      shipCarriesCharge(ship) &&
+      this.designations.some(d => d.kind === 'fracture' && d.asteroidId === asteroid.id)
+    if (!stillValid) {
+      if (asteroid) this.removeDesignation(asteroid.id, 'fracture')
+      this.returnChargeToStorage(ship) // R1: charge survives an aborted delivery
+      ship.asteroidTarget = null
+      this.departShipForBase(ship)
+      return
+    }
+    this.shipChargeDeliveryStarted.add(ship.id)
+    // WI 745 verb: lunge → aside → flip → settle over the parked orbit point (as the miner deploy).
+    ship.waitOrbitalAngle = null
+    this.shipDeploySeq.set(ship.id, {
+      start: this.time.now,
+      inward: Math.atan2(asteroid.y - ship.y, asteroid.x - ship.x),
+    })
+    this.time.delayedCall(DEPLOY_SEQ_DURATION * 1000, () => {
+      if (ship.shipState === 'delivering-charge') this.detonateFractureCharge(ship, asteroid)
+    })
+  }
+
+  /** Consume the charge and fire the WI 841 shatter hook (R1: consumption happens only here, on a
+   *  successful detonation), clear the fracture designation, and send the hauler home. */
+  private detonateFractureCharge(ship: Ship, asteroid: Asteroid): void {
+    const slot = ship.attachmentPoints.find(ap => ap.payload?.kind === 'charge')
+    if (slot) slot.payload = null // the charge is spent
+    this.removeDesignation(asteroid.id, 'fracture')
+    this.fractureAsteroid(asteroid) // WI 841 fills this
+    ship.asteroidTarget = null
+    ship.waitOrbitalAngle = null
+    this.departShipForBase(ship) // clears isFractureJob + the delivery guard
+  }
+
+  /** Return a hauler's carried charge to station storage (R1 abort path); no-op if it carries none. */
+  private returnChargeToStorage(ship: Ship): boolean {
+    const slot = ship.attachmentPoints.find(ap => ap.payload?.kind === 'charge')
+    if (!slot) return false
+    slot.payload = null
+    this.base.chargeCount++
+    this.base.pushToStore()
+    return true
+  }
+
+  /**
+   * WI 841 detonation hook. WI 840 wires the trigger only; WI 841 replaces this body with the
+   * shatter-into-N mechanic (remove the parent, spawn N capped, value-conserving, grippable, known
+   * children on perturbed orbits, + detonation VFX). Until then it is a no-op beyond an optional
+   * debug notification, so the deliver-charge loop is observable without the shatter.
+   */
+  private fractureAsteroid(asteroid: Asteroid): void {
+    if (this.debugMode) {
+      this.pushAttachNotification(`Detonation: ${asteroid.id.slice(0, 4)} (shatter → WI 841)`, false)
+    }
   }
 
   // ── Attachment slot claiming (single authoritative path) ──────────────────
@@ -4010,7 +4181,8 @@ export class SpaceScene extends Phaser.Scene {
           ship.shipState === 'waiting-at-asteroid' ||
           ship.shipState === 'collecting-nets' ||
           ship.shipState === 'resupplying-miner' ||
-          ship.shipState === 'scanning'
+          ship.shipState === 'scanning' ||
+          ship.shipState === 'delivering-charge'
         )
       ) {
         const ast = ship.asteroidTarget
@@ -4092,6 +4264,11 @@ export class SpaceScene extends Phaser.Scene {
           this.shipScanStart.delete(ship.id)
           this.completeScan(ship)
         }
+      }
+      // WI 840: charge-hauler arrival — play the 745 delivery verb once, then detonate (or abort +
+      // return the charge if the target is no longer fracturable). Idempotent via performChargeDelivery.
+      if (ship.shipState === 'delivering-charge') {
+        this.performChargeDelivery(ship)
       }
       // Detect arrival: steerTowardTarget transitioned to loading-miner.
       // Hold in this state for the attach maneuver (RCS drains via updateSteering)

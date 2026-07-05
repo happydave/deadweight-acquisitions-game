@@ -10,7 +10,7 @@
 // (WI 755 AC 4); the pure logic is unchanged (still defined in simLogic).
 export { chooseDock, planNetCollection, shouldReleaseWaitingHauler, designationsToRevert } from './simLogic'
 
-export type TaskKind = 'mine' | 'scan' | 'recover' | 'collect-net'
+export type TaskKind = 'mine' | 'scan' | 'fracture' | 'recover' | 'collect-net'
 
 /** A unit of open dispatch work, keyed by (owner, kind, target) for idempotent dedup. */
 export interface Task {
@@ -41,6 +41,18 @@ export interface MineDesignationInput {
   /** WI 838: a miner's legs can wrap this rock (radius ≤ MAX_GRIPPABLE_ASTEROID_RADIUS). An
    *  ungrippable (large) asteroid raises no mine task — it needs fracturing first (WI 840/841). */
   readonly grippable: boolean
+}
+
+/** A queued fracture designation and its gating conditions (WI 840). A fracture task is raised for
+ *  an existing, **ungrippable** asteroid (the dual of the mine gate — WI 838) that no charge-hauler
+ *  is already delivering to. Charge availability is a capability concern (a task with no available
+ *  charge simply attracts no capable hauler and stays open), not a reconcile gate. */
+export interface FractureDesignationInput {
+  readonly asteroidId: string
+  readonly owner: string
+  readonly asteroidExists: boolean
+  readonly ungrippable: boolean
+  readonly served: boolean // a charge-carrying hauler already en route to this asteroid
 }
 
 /** A queued scan designation and its gating conditions. */
@@ -78,6 +90,7 @@ export interface NetInput {
 export interface DispatchSnapshot {
   readonly mineDesignations: readonly MineDesignationInput[]
   readonly scanDesignations: readonly ScanDesignationInput[]
+  readonly fractureDesignations: readonly FractureDesignationInput[]
   readonly miners: readonly MinerInput[]
   readonly nets: readonly NetInput[]
 }
@@ -104,6 +117,9 @@ export class Dispatcher {
     for (const d of snap.scanDesignations) {
       if (d.asteroidExists && !d.scanned && !d.served) add(makeTask(d.owner, 'scan', d.asteroidId))
     }
+    for (const d of snap.fractureDesignations) {
+      if (d.asteroidExists && d.ungrippable && !d.served) add(makeTask(d.owner, 'fracture', d.asteroidId))
+    }
     for (const m of snap.miners) {
       if (m.freeOrbitBeaconing) {
         if (!m.beingRecovered) add(makeTask(m.owner, 'recover', m.id))
@@ -129,7 +145,8 @@ export class Dispatcher {
     this.tasks.delete(taskKey(owner, kind, targetId))
   }
 
-  /** Open tasks in source-priority order (mine → scan → recover → collect-net). */
+  /** Open tasks in source-priority order (mine → scan → fracture → recover → collect-net). Order is
+   *  only a deterministic tiebreak — the value matcher (assignByValue) re-sorts by net priority. */
   openTasks(): Task[] {
     return [...this.tasks.values()]
   }

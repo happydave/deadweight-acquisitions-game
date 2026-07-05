@@ -22,6 +22,8 @@ export type GameCommand =
   | { type: 'undesignateAsteroid'; asteroidId: string }
   | { type: 'designateScan'; asteroidId: string }
   | { type: 'undesignateScan'; asteroidId: string }
+  | { type: 'designateFracture'; asteroidId: string }
+  | { type: 'undesignateFracture'; asteroidId: string }
   | { type: 'purchaseScanner' }
   | { type: 'purchaseCharge' }
   | { type: 'collectNet'; netId: string }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { shipHasFreeMediumSlot } from './dispatchLogic'
+import { shipHasFreeMediumSlot, shipCarriesCharge } from './dispatchLogic'
 import type { AttachmentPoint } from '../state/attachmentTypes'
 
 let _shipSeq = 0
@@ -42,5 +42,21 @@ describe('shipHasFreeMediumSlot', () => {
   it('ignores small slots when checking medium capacity', () => {
     const s = ship('idle', 0, 0, [slot('small', false), slot('medium', true)])
     expect(shipHasFreeMediumSlot(s)).toBe(false)
+  })
+})
+
+// ── shipCarriesCharge (WI 840) ─────────────────────────────────────────────
+
+describe('shipCarriesCharge', () => {
+  const chargeSlot = (): AttachmentPoint => ({ id: 'c', size: 'small', payload: { kind: 'charge' } })
+
+  it('returns true when any slot holds a charge payload', () => {
+    const s = ship('idle', 0, 0, [slot('medium', false), chargeSlot()])
+    expect(shipCarriesCharge(s)).toBe(true)
+  })
+
+  it('returns false when no slot holds a charge (scanner is not a charge)', () => {
+    const s = ship('idle', 0, 0, [slot('small', false), { id: 'sc', size: 'small', payload: { kind: 'scanner' } }])
+    expect(shipCarriesCharge(s)).toBe(false)
   })
 })

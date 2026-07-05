@@ -25,3 +25,7 @@ export function shipHasFreeSmallSlot(ship: SlottedShip): boolean {
 export function shipCarriesScanner(ship: SlottedShip): boolean {
   return ship.attachmentPoints.some(ap => ap.payload?.kind === 'scanner')
 }
+
+export function shipCarriesCharge(ship: SlottedShip): boolean {
+  return ship.attachmentPoints.some(ap => ap.payload?.kind === 'charge')
+}

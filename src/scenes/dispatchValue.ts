@@ -21,6 +21,9 @@ export const MINE_YIELD_SCALE = 4
 export const UNKNOWN_MINE_VALUE = 40
 /** Base value of a scan task (scanning has no direct ore payoff). */
 export const SCAN_BASE_VALUE = 6
+/** Base value of a fracture task (WI 840): unlocking a high-yield large rock for mining. A
+ *  deliberate placeholder between a scan and an unknown-mine — the WI 782 balancing knob. */
+export const FRACTURE_BASE_VALUE = 30
 /** Additive player-designation bonus — a preference, never an absolute override. */
 export const INTENT_BONUS = 10
 /** Baseline urgency of any recover/collect task. */

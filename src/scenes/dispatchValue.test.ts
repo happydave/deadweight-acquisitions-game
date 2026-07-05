@@ -3,7 +3,7 @@ import {
   taskValue, mineOreValue, batteryRescueUrgency, netPriority, assignByValue,
   preemptionMargin, HYSTERESIS_BASE, COST_WEIGHT,
   shouldReturnToBase,
-  INTENT_BONUS,
+  INTENT_BONUS, FRACTURE_BASE_VALUE,
   type Candidate,
 } from './dispatchValue'
 
@@ -23,6 +23,11 @@ describe('taskValue (WI 756)', () => {
   it('omits the intent bonus for autonomous tasks', () => {
     expect(taskValue({ kind: 'recover', oreValue: 30, riskUrgency: 50, playerIntent: false }))
       .toBe(80)
+  })
+
+  it('values a player-designated fracture at its base value plus the intent bonus (WI 840)', () => {
+    expect(taskValue({ kind: 'fracture', oreValue: FRACTURE_BASE_VALUE, riskUrgency: 0, playerIntent: true }))
+      .toBe(FRACTURE_BASE_VALUE + INTENT_BONUS)
   })
 })
 

@@ -6,6 +6,8 @@
   import { NET_CAPACITY, CONDITION_CAP_THRESHOLD, CONDITION_GRACE_THRESHOLD, MINER_BATTERY_MAX } from '../entities/AutoMiner'
   import { HAULER_FUEL_MAX, HAULER_RCS_MAX, HAULER_BATTERY_MAX } from '../entities/Ship'
   import { designationQueue } from '../state/designationStore'
+  import { isGrippableRadius } from '../world/minerRig'
+  import { asteroidRadius } from '../world/movement'
 
   function cargoTotal(contents: Record<string, number>): number {
     return Object.values(contents).reduce((sum, n) => sum + n, 0)
@@ -198,8 +200,10 @@
 {:else if $selectedAsteroid}
   {@const mineDesig = $designationQueue.find(d => d.asteroidId === $selectedAsteroid!.id && d.kind === 'mine') ?? null}
   {@const scanDesig = $designationQueue.find(d => d.asteroidId === $selectedAsteroid!.id && d.kind === 'scan') ?? null}
+  {@const fractureDesig = $designationQueue.find(d => d.asteroidId === $selectedAsteroid!.id && d.kind === 'fracture') ?? null}
   {@const compOrder = ['iron', 'ice', 'silicates', 'rare-metals'] as const}
   {@const unknown = $selectedAsteroid.sizeCategory === 'large' && !$selectedAsteroid.scanned}
+  {@const ungrippable = !isGrippableRadius(asteroidRadius($selectedAsteroid.sizeCategory))}
   <div class="panel">
     <div class="name asteroid-name">{unknown ? 'Unknown' : $selectedAsteroid.resourceType}</div>
     <div class="row">
@@ -232,7 +236,28 @@
       </div>
     {/if}
 
-    {#if mineDesig === null}
+    {#if ungrippable}
+      <!-- WI 840: a miner's legs can't wrap this rock — it must be fractured (WI 838 gate). -->
+      <div class="row">
+        <span class="label">Mining</span>
+        <span class="value">too large — fracture first</span>
+      </div>
+      {#if fractureDesig === null}
+        <button
+          class="action-btn"
+          on:click={() => commandQueue.update(q => [...q, { type: 'designateFracture', asteroidId: $selectedAsteroid!.id }])}
+        >Designate for Fracture</button>
+      {:else}
+        <div class="row">
+          <span class="label">Fracture</span>
+          <span class="value desig-{fractureDesig.status}">{fractureDesig.status}</span>
+        </div>
+        <button
+          class="action-btn action-btn-cancel"
+          on:click={() => commandQueue.update(q => [...q, { type: 'undesignateFracture', asteroidId: $selectedAsteroid!.id }])}
+        >Cancel Fracture</button>
+      {/if}
+    {:else if mineDesig === null}
       <button
         class="action-btn"
         on:click={() => commandQueue.update(q => [...q, { type: 'designateAsteroid', asteroidId: $selectedAsteroid!.id }])}

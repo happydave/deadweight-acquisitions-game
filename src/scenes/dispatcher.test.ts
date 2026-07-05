@@ -6,6 +6,7 @@ const OWNER = 'player'
 const emptySnap = (): DispatchSnapshot => ({
   mineDesignations: [],
   scanDesignations: [],
+  fractureDesignations: [],
   miners: [],
   nets: [],
 })
@@ -15,6 +16,9 @@ const mine = (asteroidId: string, over = {}) => ({
 })
 const scan = (asteroidId: string, over = {}) => ({
   asteroidId, owner: OWNER, asteroidExists: true, scanned: false, served: false, ...over,
+})
+const fracture = (asteroidId: string, over = {}) => ({
+  asteroidId, owner: OWNER, asteroidExists: true, ungrippable: true, served: false, ...over,
 })
 const miner = (id: string, over = {}) => ({
   id, owner: OWNER, asteroidId: null as string | null, asteroidExists: false,
@@ -61,6 +65,17 @@ describe('Dispatcher.reconcile — task generation (WI 755)', () => {
     expect(d.openTasks().map(t => t.targetId)).toEqual(['a1'])
   })
 
+  it('emits a fracture task only for an ungrippable, unserved, existing asteroid (WI 840)', () => {
+    const d = new Dispatcher()
+    d.reconcile({ ...emptySnap(), fractureDesignations: [
+      fracture('a1'),                          // ungrippable + unserved + exists → task
+      fracture('a2', { ungrippable: false }),  // grippable → mine it, not fracture
+      fracture('a3', { served: true }),        // a charge-hauler already en route
+      fracture('a4', { asteroidExists: false }),
+    ] })
+    expect(d.openTasks()).toEqual([{ key: taskKey(OWNER, 'fracture', 'a1'), kind: 'fracture', owner: OWNER, targetId: 'a1' }])
+  })
+
   it('recover: free-orbit beaconing miner keys on the miner; asteroid miner keys on the asteroid', () => {
     const d = new Dispatcher()
     d.reconcile({ ...emptySnap(), miners: [
@@ -102,15 +117,16 @@ describe('Dispatcher.reconcile — task generation (WI 755)', () => {
     expect(d.openTasks().map(t => t.targetId)).toEqual(['n1'])
   })
 
-  it('orders open tasks by source priority: mine -> scan -> recover -> collect-net', () => {
+  it('orders open tasks by source priority: mine -> scan -> fracture -> recover -> collect-net', () => {
     const d = new Dispatcher()
     d.reconcile({
       mineDesignations: [mine('a1')],
       scanDesignations: [scan('a2')],
+      fractureDesignations: [fracture('a5')],
       miners: [miner('m1', { freeOrbitBeaconing: true })],
       nets: [net('n1')],
     })
-    expect(d.openTasks().map(t => t.kind)).toEqual(['mine', 'scan', 'recover', 'collect-net'])
+    expect(d.openTasks().map(t => t.kind)).toEqual(['mine', 'scan', 'fracture', 'recover', 'collect-net'])
   })
 
   it('re-running reconcile drops tasks no longer backed by world state (sweep authoritative)', () => {

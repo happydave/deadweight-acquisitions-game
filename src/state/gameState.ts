@@ -108,7 +108,7 @@ export interface BaseSnapshot {
 export interface MiningDesignationSnapshot {
   id: string
   asteroidId: string
-  kind: 'mine' | 'scan'
+  kind: 'mine' | 'scan' | 'fracture'
   status: 'queued' | 'claimed' | 'fulfilled'
   claimedByShipId: string | null
 }

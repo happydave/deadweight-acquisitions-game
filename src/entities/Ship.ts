@@ -149,7 +149,7 @@ const THRUST_EPSILON = 0.5
  *  as a local structural type so the entity layer does not import from the scenes layer. */
 export interface AssignedTask {
   key: string
-  kind: 'mine' | 'scan' | 'recover' | 'collect-net'
+  kind: 'mine' | 'scan' | 'fracture' | 'recover' | 'collect-net'
   targetId: string
 }
 
@@ -168,6 +168,7 @@ export class Ship extends Phaser.GameObjects.Sprite {
   attachmentPoints: AttachmentPoint[]
   asteroidTarget: Asteroid | null
   isScanJob: boolean = false // travelling to the asteroidTarget to scan it, not mine it
+  isFractureJob: boolean = false // travelling to the asteroidTarget to detonate a charge on it (WI 840)
   speedMultiplier = 1.0
   unloadTimer: number
   attachUnloadTimer: number = 0
@@ -297,6 +298,7 @@ export class Ship extends Phaser.GameObjects.Sprite {
     return (
       this.shipState === 'entering-hangar' ||
       this.shipState === 'deploying-miner' ||
+      this.shipState === 'delivering-charge' ||
       this.shipState === 'waiting-at-asteroid' ||
       this.shipState === 'collecting-nets' ||
       this.shipState === 'resupplying-miner' ||
@@ -351,7 +353,7 @@ export class Ship extends Phaser.GameObjects.Sprite {
         // SpaceScene updates this.target each frame to the asteroid's current position.
         // On arrival, SpaceScene detects the deploying-miner state and calls performDeploy.
         executorFrame = this.stepManeuver(dt, MINER_DEPLOY_PROXIMITY, () => {
-          this.shipState = this.isScanJob ? 'scanning' : 'deploying-miner'
+          this.shipState = this.isFractureJob ? 'delivering-charge' : this.isScanJob ? 'scanning' : 'deploying-miner'
           this.pushToStore()
         })
         break
@@ -381,6 +383,7 @@ export class Ship extends Phaser.GameObjects.Sprite {
       case 'entering-hangar':
       case 'deploying-miner':
       case 'scanning':
+      case 'delivering-charge':
       case 'waiting-at-asteroid':
       case 'collecting-nets':
       case 'resupplying-miner':

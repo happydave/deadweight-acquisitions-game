@@ -14,6 +14,7 @@ export type ShipState =
   | 'traveling-to-asteroid'
   | 'deploying-miner'
   | 'scanning'
+  | 'delivering-charge'
   | 'waiting-at-asteroid'
   | 'collecting-nets'
   | 'resupplying-miner'
