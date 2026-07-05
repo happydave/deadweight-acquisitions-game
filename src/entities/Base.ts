@@ -120,7 +120,10 @@ export class Base extends Phaser.GameObjects.Container {
     this.ownedDockCount = 0
     this.ownedHangarCount = 0
     this.hangarPressurized = false
-    this.stationMinerSlotCount = 0
+    // WI 846: a new game starts with one miner slot so the player can store/deploy a miner without
+    // first buying a slot. A loaded save overwrites this from its persisted count (SpaceScene load
+    // path), so existing games are unaffected — no schema change.
+    this.stationMinerSlotCount = 1
     this.stationMinerIds = []
     this.autoDesignate = false
     this.markets = {

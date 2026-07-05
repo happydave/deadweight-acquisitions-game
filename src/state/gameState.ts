@@ -132,7 +132,7 @@ export const gameState: SaveState = {
   schemaVersion: 1,
   worldSeed: 0,
   gameClock: 0,
-  base: { storage: {}, storageCapacity: BASE_STORAGE_CAPACITY, marketPressure: {}, solarCapacity: 0, propellantCapacity: 0, foundryCapacity: 0, oreQuantity: 0, oreComposition: { iron: 0, ice: 0, silicates: 0, 'rare-metals': 0 }, oreSiloCapacity: ORE_SILO_CAPACITY, credits: 0, ownedDockCount: 0, ownedHangarCount: 0, hangarPressurized: false, stationMinerSlotCount: 0, stationMinerIds: [], autoDesignate: false, orbitalAngle: Math.PI / 2, scannerCount: 0, chargeCount: 0 },
+  base: { storage: {}, storageCapacity: BASE_STORAGE_CAPACITY, marketPressure: {}, solarCapacity: 0, propellantCapacity: 0, foundryCapacity: 0, oreQuantity: 0, oreComposition: { iron: 0, ice: 0, silicates: 0, 'rare-metals': 0 }, oreSiloCapacity: ORE_SILO_CAPACITY, credits: 0, ownedDockCount: 0, ownedHangarCount: 0, hangarPressurized: false, stationMinerSlotCount: 1, stationMinerIds: [], autoDesignate: false, orbitalAngle: Math.PI / 2, scannerCount: 0, chargeCount: 0 },
   asteroids: [],
   ships: [],
   autoMiners: [],

@@ -96,6 +96,38 @@ describe('GameSaveService.migrate — explosive charge (WI 839, v31 → v32)', (
   })
 })
 
+describe('GameSaveService.migrate — station miner slot count preserved (WI 846)', () => {
+  // WI 846 raises the *new-game* starting slot count 0 → 1 (Base ctor + gameState template), but must
+  // NOT retroactively grant a slot to existing saves. The migration/load layer is unchanged, so a
+  // save's persisted count survives migrate untouched, and a legacy pre-v15 save still defaults to 0.
+  it('preserves an existing base.stationMinerSlotCount through migration', () => {
+    const save = {
+      ...v29Save(),
+      schemaVersion: 31,
+      base: { stationMinerSlotCount: 4, stationMinerIds: [], chargeCount: 0 },
+    } as unknown as SaveState
+    const out = migrate(save)
+    expect((out!.base as { stationMinerSlotCount: number }).stationMinerSlotCount).toBe(4)
+  })
+
+  it('defaults a legacy pre-v15 save to 0 slots (no retroactive grant)', () => {
+    const v14 = {
+      schemaVersion: 14,
+      worldSeed: 0,
+      gameClock: 0,
+      base: {},
+      asteroids: [],
+      ships: [],
+      autoMiners: [],
+      cargoNets: [],
+      designations: [],
+    } as unknown as SaveState
+    const out = migrate(v14)
+    expect(out).not.toBeNull()
+    expect((out!.base as { stationMinerSlotCount: number }).stationMinerSlotCount).toBe(0)
+  })
+})
+
 describe('GameSaveService.migrate — multi-version upgrade defaults the moved constants (WI 774)', () => {
   it('upgrades a v18 save to the current version, defaulting fuel/battery/capacity from entityConstants', () => {
     const v18 = {
