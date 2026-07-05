@@ -51,6 +51,7 @@ import {
   HAULER_FIELD_CHARGE_BATTERY_RATE,
   HAULER_ATTACH_MANEUVER_MS,
   MANEUVER_FLOOR_MARGIN,
+  PARTICLE_TEXTURE_KEY,
 } from '../entities/Ship'
 import { refuelStep, refuelCharge } from '../world/refuel'
 
@@ -102,9 +103,10 @@ import {
 import { GameSaveService } from '../services/GameSaveService'
 import { getPrice } from '../world/pricingSeam'
 import { flybyScale, asteroidProximityRadius, asteroidRadius, keplerianRate, toCartesian, fromCartesian, planTrip, planManeuverLeg, type OrbitalElements } from '../world/movement'
+import { fractureChildren } from '../world/fracture'
 import { effectivePrice } from '../world/infrastructure'
 import { attachOffsetVec, bearingTo, gripAnchor } from '../world/minerAttach'
-import { DEPTH_LEG_BACK, DEPTH_LEG_FRONT } from '../state/entityConstants'
+import { DEPTH_LEG_BACK, DEPTH_LEG_FRONT, DEPTH_NET } from '../state/entityConstants'
 import {
   rigPose,
   stateToPoseKind,
@@ -3505,15 +3507,73 @@ export class SpaceScene extends Phaser.Scene {
   }
 
   /**
-   * WI 841 detonation hook. WI 840 wires the trigger only; WI 841 replaces this body with the
-   * shatter-into-N mechanic (remove the parent, spawn N capped, value-conserving, grippable, known
-   * children on perturbed orbits, + detonation VFX). Until then it is a no-op beyond an optional
-   * debug notification, so the deliver-charge loop is observable without the shatter.
+   * WI 841 detonation: shatter the ungrippable parent into N grippable, known, value-conserving
+   * children on perturbed orbits (pure `fractureChildren`), remove the parent via the existing
+   * asteroid-removal lifecycle, and play the detonation VFX. Deterministic from parent id + world
+   * seed; children persist through the normal asteroid save path.
    */
   private fractureAsteroid(asteroid: Asteroid): void {
-    if (this.debugMode) {
-      this.pushAttachNotification(`Detonation: ${asteroid.id.slice(0, 4)} (shatter → WI 841)`, false)
+    const px = asteroid.x
+    const py = asteroid.y
+    const children = fractureChildren(
+      {
+        id: asteroid.id,
+        orbitalRadius: asteroid.orbitalRadius,
+        orbitalAngle: asteroid.orbitalAngle,
+        resourceType: asteroid.resourceType,
+        composition: asteroid.composition,
+        currentQuantity: asteroid.currentQuantity,
+      },
+      gameState.worldSeed,
+    )
+
+    // Remove the parent (reuse the depletion/removal lifecycle; an ungrippable rock has no attached
+    // miners, so no miner-detach is needed). Cancel any ship still travelling to it (defensive).
+    for (const ship of this.ships) {
+      if (ship.asteroidTarget?.id === asteroid.id && ship.shipState === 'traveling-to-asteroid') {
+        ship.asteroidTarget = null
+        ship.shipState = 'idle'
+        ship.target = null
+        ship.pushToStore()
+      }
     }
+    this.retireDesignationsForAsteroid(asteroid.id)
+    this.asteroids = this.asteroids.filter(a => a.id !== asteroid.id)
+    this.asteroidMap.delete(asteroid.id)
+    asteroid.destroy()
+
+    // Spawn the children as ordinary asteroids (mirrors trySpawnCompanyAsteroid).
+    for (const data of children) {
+      const child = new Asteroid(this, data)
+      this.asteroids.push(child)
+      this.asteroidMap.set(child.id, child)
+    }
+
+    this.spawnDetonationVfx(px, py)
+
+    // R4: report child count + the value split (conservation) for tuning debrisFraction / N.
+    if (this.debugMode) {
+      const before = Math.round(asteroid.currentQuantity)
+      const after = children.reduce((sum, c) => sum + c.currentQuantity, 0)
+      this.pushAttachNotification(`Fracture: ${children.length} children, ${before}→${after} ore`, false)
+    }
+  }
+
+  /** One-shot detonation particle burst at (x, y); the emitter self-destroys after its lifespan. */
+  private spawnDetonationVfx(x: number, y: number): void {
+    if (!this.textures.exists(PARTICLE_TEXTURE_KEY)) return
+    const emitter = this.add.particles(x, y, PARTICLE_TEXTURE_KEY, {
+      speed: { min: 40, max: 160 },
+      angle: { min: 0, max: 360 },
+      scale: { start: 1.6, end: 0 },
+      alpha: { start: 1, end: 0 },
+      lifespan: 600,
+      quantity: 24,
+      emitting: false,
+    })
+    emitter.setDepth(DEPTH_NET) // above asteroids, like the nets/body layer
+    emitter.explode(24)
+    this.time.delayedCall(700, () => emitter.destroy())
   }
 
   // ── Attachment slot claiming (single authoritative path) ──────────────────
