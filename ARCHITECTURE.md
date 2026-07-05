@@ -194,7 +194,12 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     miner so legs sit behind bodies), called inside `update()`'s WI-794 pause region so legs
     freeze with the sim. LOD skips off-screen / zoomed-out / hidden miners. No new state; nothing
     here touches simulation or persistence. `minerRig` also exports `MAX_GRIPPABLE_ASTEROID_RADIUS`
-    (leg-span → max grippable radius) as WI 746's size-gate input.
+    (leg-span → max grippable radius) and `isGrippableRadius(radius)` — the single grip test. WI 838
+    calibrated it (`MINER_MAX_GRIP_PROPORTION = 1.0` → 19.5, between the medium (16) and large (25.6)
+    displayed radii) and **enforces** it: the dispatcher raises no `mine` task for an ungrippable
+    (large) rock (`MineDesignationInput.grippable`, set from `asteroidRadius(size)` in
+    `buildDispatchSnapshot`) and `performDeploy` refuses to attach a miner to one. Large rocks need
+    fracturing first (WI 840/841).
   - State poses (WI 806, 801 stage 3): `stateToPoseKind(state)` maps each miner state to a
     `MinerPoseKind` — **grip** (attaching/mining/ejecting-net: legs reach further on the
     asteroid-facing side of `attachAngle`), **reach** (net-starved/beaconing/stuck: splayed

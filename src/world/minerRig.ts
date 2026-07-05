@@ -45,12 +45,22 @@ export const MINER_LEG_REACH = MINER_BODY_RADIUS + MINER_LEG_SEG1 + MINER_LEG_SE
 
 /**
  * Largest asteroid radius a miner's legs can wrap and hold — WI 746's size gate reads this.
- * Legs must reach around the near face, so the grippable radius is a proportion of the leg
- * reach. The proportion is a placeholder to be calibrated against the asteroid size model when
- * WI 746 is designed (design R4); 805 only defines and exports the relationship.
+ * A miner can grip a rock up to (about) the span its legs reach, so the grippable radius is a
+ * proportion of the leg reach. Calibrated by WI 838 to 1.0 (grippable exactly up to the leg
+ * reach ⇒ radius ≈ 19.5), which sits between the `medium` displayed radius (16) and the `large`
+ * displayed radius (25.6): `small`/`medium` are grippable, `large` is gated (WI 805 defined the
+ * relationship with a placeholder 2.0). Consumed identically by the miner attach gate, the
+ * dispatcher mine-capability, and (later) the fracture child-size guarantee.
  */
-export const MINER_MAX_GRIP_PROPORTION = 2
+export const MINER_MAX_GRIP_PROPORTION = 1.0
 export const MAX_GRIPPABLE_ASTEROID_RADIUS = MINER_LEG_REACH * MINER_MAX_GRIP_PROPORTION
+
+/** The single grippability test (WI 838): a rock of the given radius can be wrapped and held iff
+ *  its radius is at or below the leg-reach-derived maximum. Every consumer uses this comparison
+ *  rather than testing `sizeCategory` directly, so the fiction and the number never diverge. */
+export function isGrippableRadius(radius: number): boolean {
+  return radius <= MAX_GRIPPABLE_ASTEROID_RADIUS
+}
 
 export interface Point {
   x: number

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   flybyScale,
   asteroidProximityRadius,
+  asteroidRadius,
   keplerianRate,
   advanceOrbit,
   toCartesian,
@@ -55,6 +56,14 @@ describe('asteroidProximityRadius', () => {
     expect(s).toBeLessThan(m)
     expect(m).toBeLessThan(l)
     expect(l).toBeLessThan(600)
+  })
+})
+
+describe('asteroidRadius (WI 838)', () => {
+  it('derives the full displayed radius from the size category (16 × scale)', () => {
+    expect(asteroidRadius('small')).toBeCloseTo(8)
+    expect(asteroidRadius('medium')).toBeCloseTo(16)
+    expect(asteroidRadius('large')).toBeCloseTo(25.6)
   })
 })
 

@@ -11,7 +11,7 @@ const emptySnap = (): DispatchSnapshot => ({
 })
 
 const mine = (asteroidId: string, over = {}) => ({
-  asteroidId, owner: OWNER, asteroidExists: true, onCooldown: false, served: false, ...over,
+  asteroidId, owner: OWNER, asteroidExists: true, onCooldown: false, served: false, grippable: true, ...over,
 })
 const scan = (asteroidId: string, over = {}) => ({
   asteroidId, owner: OWNER, asteroidExists: true, scanned: false, served: false, ...over,
@@ -40,6 +40,15 @@ describe('Dispatcher.reconcile — task generation (WI 755)', () => {
       mine('a3', { asteroidExists: false }),
     ] })
     expect(d.taskCount).toBe(0)
+  })
+
+  it('suppresses a mine task for an ungrippable (large) asteroid but not a grippable one (WI 838)', () => {
+    const d = new Dispatcher()
+    d.reconcile({ ...emptySnap(), mineDesignations: [
+      mine('a1', { grippable: false }), // large → gated, needs fracture first
+      mine('a2'),                       // grippable → normal mine task
+    ] })
+    expect(d.openTasks().map(t => t.targetId)).toEqual(['a2'])
   })
 
   it('emits a scan task only for an unscanned, unserved, existing asteroid', () => {

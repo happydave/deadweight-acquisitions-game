@@ -38,6 +38,9 @@ export interface MineDesignationInput {
   readonly asteroidExists: boolean
   readonly onCooldown: boolean
   readonly served: boolean // a mining ship already en route / pending-fetch for this asteroid
+  /** WI 838: a miner's legs can wrap this rock (radius ≤ MAX_GRIPPABLE_ASTEROID_RADIUS). An
+   *  ungrippable (large) asteroid raises no mine task — it needs fracturing first (WI 840/841). */
+  readonly grippable: boolean
 }
 
 /** A queued scan designation and its gating conditions. */
@@ -96,7 +99,7 @@ export class Dispatcher {
     const add = (t: Task): void => { next.set(t.key, t) }
 
     for (const d of snap.mineDesignations) {
-      if (d.asteroidExists && !d.onCooldown && !d.served) add(makeTask(d.owner, 'mine', d.asteroidId))
+      if (d.asteroidExists && !d.onCooldown && !d.served && d.grippable) add(makeTask(d.owner, 'mine', d.asteroidId))
     }
     for (const d of snap.scanDesignations) {
       if (d.asteroidExists && !d.scanned && !d.served) add(makeTask(d.owner, 'scan', d.asteroidId))

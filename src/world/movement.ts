@@ -1,4 +1,4 @@
-import { SIZE_CONFIGS, type SizeCategory } from './worldConfig'
+import { SIZE_CONFIGS, ASTEROID_TEXTURE_SIZE, type SizeCategory } from './worldConfig'
 
 // Pure movement-feel helpers (no Phaser). The scene owns the proximity-slowdown
 // model and feeds these; keeping the mappings here makes them unit-testable.
@@ -20,6 +20,17 @@ export function flybyScale(speedMultiplier: number, minSpeed: number, maxScale: 
  */
 export function asteroidProximityRadius(baseRadius: number, size: SizeCategory): number {
   return baseRadius * SIZE_CONFIGS[size].scale
+}
+
+/**
+ * An asteroid's full (undepleted) displayed radius in world px, derived purely from its size
+ * category: `ASTEROID_TEXTURE_SIZE/2 × scale` (small 8, medium 16, large 25.6). Depletion only
+ * shrinks a rock, so this maximum is the correct input to the WI 838 grip gate — a partially
+ * mined rock never flips grippability. (The runtime sprite folds an art-normalisation factor so
+ * it renders at exactly `ASTEROID_TEXTURE_SIZE × scale`; this mirrors that.)
+ */
+export function asteroidRadius(size: SizeCategory): number {
+  return (ASTEROID_TEXTURE_SIZE / 2) * SIZE_CONFIGS[size].scale
 }
 
 // --- Orbital motion (shared substrate) ---

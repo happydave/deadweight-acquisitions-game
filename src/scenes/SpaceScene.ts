@@ -101,7 +101,7 @@ import {
 } from '../state/autoMinerStore'
 import { GameSaveService } from '../services/GameSaveService'
 import { getPrice } from '../world/pricingSeam'
-import { flybyScale, asteroidProximityRadius, keplerianRate, toCartesian, fromCartesian, planTrip, planManeuverLeg, type OrbitalElements } from '../world/movement'
+import { flybyScale, asteroidProximityRadius, asteroidRadius, keplerianRate, toCartesian, fromCartesian, planTrip, planManeuverLeg, type OrbitalElements } from '../world/movement'
 import { effectivePrice } from '../world/infrastructure'
 import { attachOffsetVec, bearingTo, gripAnchor } from '../world/minerAttach'
 import { DEPTH_LEG_BACK, DEPTH_LEG_FRONT } from '../state/entityConstants'
@@ -117,6 +117,7 @@ import {
   MINER_LEG_FRAME_HEIGHT,
   MINER_LEG_SPRITE_WIDTH,
   MINER_LEG_ROPE_POINTS,
+  isGrippableRadius,
   type AsteroidGrip,
 } from '../world/minerRig'
 import { stepToward, SHIP_SETTLE_SPEED } from '../world/arrivalSettle'
@@ -1494,15 +1495,21 @@ export class SpaceScene extends Phaser.Scene {
     const pendingFetch = new Set(this.shipPendingDesignationAsteroid.values())
     const mineDesignations = this.designations
       .filter(d => d.kind === 'mine' && d.status === 'queued')
-      .map(d => ({
-        asteroidId: d.asteroidId,
-        owner: DEFAULT_OWNER,
-        asteroidExists: this.asteroidMap.has(d.asteroidId),
-        onCooldown: this.isAsteroidOnCooldown(d.asteroidId),
-        served:
-          this.ships.some(s => s.asteroidTarget?.id === d.asteroidId && !s.isScanJob) ||
-          pendingFetch.has(d.asteroidId),
-      }))
+      .map(d => {
+        const ast = this.asteroidMap.get(d.asteroidId)
+        return {
+          asteroidId: d.asteroidId,
+          owner: DEFAULT_OWNER,
+          asteroidExists: ast !== undefined,
+          onCooldown: this.isAsteroidOnCooldown(d.asteroidId),
+          served:
+            this.ships.some(s => s.asteroidTarget?.id === d.asteroidId && !s.isScanJob) ||
+            pendingFetch.has(d.asteroidId),
+          // WI 838: an ungrippable (large) rock cannot be mined directly — gate the mine task on
+          // the rig-owned grip radius so no miner is dispatched to it (offer fracture is WI 840).
+          grippable: ast !== undefined && isGrippableRadius(asteroidRadius(ast.sizeCategory)),
+        }
+      })
     const scanDesignations = this.designations
       .filter(d => d.kind === 'scan' && d.status === 'queued')
       .map(d => {
@@ -2765,6 +2772,15 @@ export class SpaceScene extends Phaser.Scene {
     if (!asteroid) {
       ship.shipState = 'waiting-at-asteroid'
       ship.pushToStore()
+      return
+    }
+
+    // WI 838 (defence-in-depth): a miner's legs cannot wrap an ungrippable (large) rock, so never
+    // attach to one even if a mine dispatch somehow reached here. Keep the miner on the ship and
+    // send it home rather than stranding it. The dispatcher gate normally prevents this path.
+    if (!isGrippableRadius(asteroidRadius(asteroid.sizeCategory))) {
+      ship.asteroidTarget = null
+      this.departShipForBase(ship)
       return
     }
 

@@ -7,6 +7,7 @@ import {
   MINER_LEG_SEG2,
   MAX_GRIPPABLE_ASTEROID_RADIUS,
   MINER_MAX_GRIP_PROPORTION,
+  isGrippableRadius,
   WRAP_TIP_FRAC,
   MINER_RIG_MIN_ZOOM,
   MINER_RIG_CULL_MARGIN,
@@ -81,12 +82,28 @@ describe('minerRig — determinism and translation covariance', () => {
   })
 })
 
-describe('minerRig — size-gate relationship (WI 746 input)', () => {
+describe('minerRig — size-gate calibration (WI 838)', () => {
+  // Full displayed asteroid radii from worldConfig (16 × sizeScale): small 8, medium 16, large 25.6.
+  const MEDIUM_RADIUS = 16
+  const LARGE_RADIUS = 25.6
+
   it('derives max grippable radius as a proportion of leg reach', () => {
     expect(MAX_GRIPPABLE_ASTEROID_RADIUS).toBeCloseTo(MINER_LEG_REACH * MINER_MAX_GRIP_PROPORTION, 6)
-    // Must exceed the leg reach so legs can wrap around the near face, and scale with it.
-    expect(MAX_GRIPPABLE_ASTEROID_RADIUS).toBeGreaterThan(MINER_LEG_REACH)
-    expect(MINER_MAX_GRIP_PROPORTION).toBeGreaterThan(1)
+  })
+
+  it('calibrates the threshold strictly between the medium and large tiers', () => {
+    // The load-bearing gate: a scale-tuning change that silently re-opens the gate fails here.
+    expect(MAX_GRIPPABLE_ASTEROID_RADIUS).toBeGreaterThan(MEDIUM_RADIUS)
+    expect(MAX_GRIPPABLE_ASTEROID_RADIUS).toBeLessThan(LARGE_RADIUS)
+  })
+
+  it('grips small/medium and gates large via the single radius predicate', () => {
+    expect(isGrippableRadius(8)).toBe(true)   // small
+    expect(isGrippableRadius(MEDIUM_RADIUS)).toBe(true)
+    expect(isGrippableRadius(LARGE_RADIUS)).toBe(false)
+    // Boundary: exactly at the threshold is grippable (≤).
+    expect(isGrippableRadius(MAX_GRIPPABLE_ASTEROID_RADIUS)).toBe(true)
+    expect(isGrippableRadius(MAX_GRIPPABLE_ASTEROID_RADIUS + 0.01)).toBe(false)
   })
 })
 
