@@ -493,6 +493,18 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     trajectory still converges on a moving target (terminal slew) while the phases supply the
     honest fuel/time cost — "cinematic-but-honest". Pure/Phaser-free; no second motion law.
 
+- **followCamera** `/src/world/followCamera.ts` (pure/tested, WI 845)
+  - The per-frame follow-camera step. `stepFollowCamera(state, center, target, dtMs)` keeps the
+    focused subject pinned to screen centre as it orbits: **locked** ⇒ centre == target exactly
+    (zero trailing lag at any subject speed — the fix for Phaser `startFollow`'s constant-lerp
+    trailing offset); **acquiring** ⇒ glide the centre toward the moving subject by `lerp` until the
+    gap is within `epsilon` **or** the acquisition window (`maxMs`) elapses, then hard-lock (so a new
+    focus eases on without a snap, and acquisition always terminates even for a fast-fleeing subject).
+    `SpaceScene.followEntity` seeds the centre from `cam.midPoint` and resets the state; the scene's
+    `update()` tail advances it (after all entity positions are final) and calls `cam.centerOn`.
+    Pure/Phaser-free; the tuning constants (`FOLLOW_ACQUIRE_LERP`, `FOLLOW_LOCK_EPSILON`,
+    `FOLLOW_ACQUIRE_MAX_MS`) live in the module.
+
 - **Hud** `/src/ui/Hud.svelte`
   - Reads: `baseState`, `fleetSummary`, `autoMinerSummary`, `activeBeacons`, `attachNotifications`
   - Writes: `commandQueue` (manualSave)

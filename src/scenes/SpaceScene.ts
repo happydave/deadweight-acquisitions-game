@@ -124,6 +124,7 @@ import {
 } from '../world/minerRig'
 import { stepToward, SHIP_SETTLE_SPEED } from '../world/arrivalSettle'
 import { deployTransform, DEPLOY_SEQ_DURATION } from '../world/deployChoreography'
+import { stepFollowCamera, initialFollowState, type FollowCameraState } from '../world/followCamera'
 import { infrastructure } from '../state/infrastructureStore'
 import type { LeverKey } from '../entities/Base'
 import { createRng } from '../world/rng'
@@ -215,8 +216,6 @@ const MOTION_EPSILON = 1 // px; far below the slowest entity's per-interval orbi
 // legit phase is a full coast across the playfield (~2×2550px ÷ 180px/s ≈ 28s); 60s is a
 // generous cap so a slow-but-legal transfer never false-positives, but a true stall trips it.
 const MANEUVER_PHASE_MAX_SECONDS = 60
-// Auto-follow camera smoothing (0..1): gentle glide to the followed entity, not an instant snap.
-const FOLLOW_LERP = 0.12
 
 const MINIMAP_SIZE = 180
 const MINIMAP_MARGIN = 10
@@ -311,6 +310,11 @@ export class SpaceScene extends Phaser.Scene {
   private companyArrivalAccumulator = 0
   private followCam = false
   private followTarget: (Phaser.GameObjects.GameObject & { x: number; y: number }) | null = null
+  // WI 845: scene-owned follow so the focused subject stays locked to screen centre while it orbits
+  // (Phaser's lerp-follow trailed a fast/curved target). `followState` gates the brief acquisition
+  // glide → hard lock; `followCenter` is the camera centre we advance each frame via stepFollowCamera.
+  private followState: FollowCameraState = initialFollowState()
+  private followCenter = { x: 0, y: 0 }
   private minimap!: Phaser.GameObjects.Graphics
   // Service-slot / hangar geometry stored as offsets from the base center; live
   // positions = base position + offset (the base orbits, so these are dynamic).
@@ -2335,7 +2339,12 @@ export class SpaceScene extends Phaser.Scene {
   private followEntity(target: Phaser.GameObjects.GameObject & { x: number; y: number }): void {
     this.followCam = true
     this.followTarget = target
-    this.cameras.main.startFollow(target, false, FOLLOW_LERP, FOLLOW_LERP)
+    // WI 845: begin a fresh acquisition glide from the camera's current centre, then hard-lock (see
+    // stepFollowCamera). The per-frame centring in update() replaces Phaser's lerp-follow so the
+    // subject stays pinned to centre as it orbits, with no steady-state trailing offset.
+    this.followState = initialFollowState()
+    const cam = this.cameras.main
+    this.followCenter = { x: cam.midPoint.x, y: cam.midPoint.y }
     // Defensive: if the followed entity is ever destroyed, release rather than strand the camera.
     target.once(Phaser.GameObjects.Events.DESTROY, () => {
       if (this.followTarget === target) this.cancelFollowCam()
@@ -2345,7 +2354,6 @@ export class SpaceScene extends Phaser.Scene {
   private cancelFollowCam(): void {
     this.followCam = false
     this.followTarget = null
-    this.cameras.main.stopFollow()
   }
 
   private computeSpeedMultiplier(ship: Ship): number {
@@ -4351,6 +4359,21 @@ export class SpaceScene extends Phaser.Scene {
           this.handleFetchStationMinerArrival(ship)
         }
       }
+    }
+
+    // WI 845: keep the focused camera pinned to its subject. All entity positions are final by here,
+    // so we centre on the subject's live position (hard lock in steady state) after a brief acquisition
+    // glide — no trailing offset as the subject orbits, at any speed.
+    if (this.followCam && this.followTarget) {
+      const step = stepFollowCamera(
+        this.followState,
+        this.followCenter,
+        { x: this.followTarget.x, y: this.followTarget.y },
+        delta,
+      )
+      this.followState = step.state
+      this.followCenter = step.center
+      cam.centerOn(step.center.x, step.center.y)
     }
 
     let idle = 0, active = 0, returning = 0, coasting = 0
