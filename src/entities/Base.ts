@@ -104,6 +104,7 @@ export class Base extends Phaser.GameObjects.Container {
   oreComposition: Composition
   oreSiloCapacity: number
   scannerCount: number
+  chargeCount: number
   // Radiating-module sprites paired with their ownership predicate; toggled in pushToStore.
   private moduleSync: { sprite: Phaser.GameObjects.Image; isVisible: () => boolean }[] = []
 
@@ -135,6 +136,7 @@ export class Base extends Phaser.GameObjects.Container {
     this.oreComposition = { ...EMPTY_COMPOSITION }
     this.oreSiloCapacity = ORE_SILO_CAPACITY
     this.scannerCount = 0
+    this.chargeCount = 0
     this.buildStation(scene)
     scene.add.existing(this)
     // Container-local hit area covers the whole assembly, so clicking any module
@@ -376,6 +378,14 @@ export class Base extends Phaser.GameObjects.Container {
     return true
   }
 
+  purchaseCharge(): boolean {
+    if (this.credits < getPrice('charge-purchase')) return false
+    this.credits -= getPrice('charge-purchase')
+    this.chargeCount++
+    this.pushToStore()
+    return true
+  }
+
   purchaseOreSiloCapacity(): boolean {
     if (this.credits < getPrice('ore-silo-capacity-upgrade')) return false
     this.credits -= getPrice('ore-silo-capacity-upgrade')
@@ -398,6 +408,7 @@ export class Base extends Phaser.GameObjects.Container {
       hangarPressurized: this.hangarPressurized,
       autoDesignate: this.autoDesignate,
       scannerCount: this.scannerCount,
+      chargeCount: this.chargeCount,
     })
   }
 }

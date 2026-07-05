@@ -431,6 +431,7 @@ export class SpaceScene extends Phaser.Scene {
     this.base.stationMinerIds = [...(save.base.stationMinerIds ?? [])]
     this.base.autoDesignate = save.base.autoDesignate ?? false
     this.base.scannerCount = save.base.scannerCount ?? 0
+    this.base.chargeCount = save.base.chargeCount ?? 0
     if (save.base.orbitalAngle !== undefined) this.base.orbitalAngle = save.base.orbitalAngle
     this.base.advanceOrbit(0) // reposition to the restored orbital angle
     this.base.pushToStore()
@@ -697,7 +698,7 @@ export class SpaceScene extends Phaser.Scene {
 
   private buildSaveState(): SaveState {
     return {
-      schemaVersion: 31,
+      schemaVersion: 32,
       worldSeed: gameState.worldSeed,
       gameClock: this.gameClock,
       base: {
@@ -723,6 +724,7 @@ export class SpaceScene extends Phaser.Scene {
         stationMinerIds: [...this.base.stationMinerIds],
         autoDesignate: this.base.autoDesignate,
         scannerCount: this.base.scannerCount,
+        chargeCount: this.base.chargeCount,
         orbitalAngle: this.base.orbitalAngle,
       },
       asteroids: this.asteroids.map(a => ({
@@ -2482,6 +2484,8 @@ export class SpaceScene extends Phaser.Scene {
       this.removeDesignation(cmd.asteroidId, 'scan')
     } else if (cmd.type === 'purchaseScanner') {
       this.base.purchaseScanner()
+    } else if (cmd.type === 'purchaseCharge') {
+      this.base.purchaseCharge()
     } else if (cmd.type === 'collectNet') {
       const net = this.cargoNetMap.get(cmd.netId)
       if (net && net.freeOrbitalRadius !== null && net.state === 'full-tethered') {

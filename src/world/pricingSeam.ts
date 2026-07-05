@@ -13,6 +13,7 @@ export type PriceKey =
   | 'ore-silo-capacity-upgrade'
   | 'processing-fee'
   | 'scanner-purchase'
+  | 'charge-purchase'
 
 const PRICES: Record<PriceKey, number> = {
   'fuel-refuel':                  20,  // credits for a full thruster-fuel tank (per-unit at point of refuel)
@@ -29,6 +30,7 @@ const PRICES: Record<PriceKey, number> = {
   'ore-silo-capacity-upgrade':   300,
   'processing-fee':                1,  // per ore unit processed (public service)
   'scanner-purchase':            150,  // a reusable scanner probe into station storage
+  'charge-purchase':             250,  // a single-use explosive charge (WI 839 sink; WI 782 tunes)
 }
 
 export function getPrice(key: PriceKey): number {

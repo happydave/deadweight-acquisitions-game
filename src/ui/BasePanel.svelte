@@ -72,6 +72,11 @@
     commandQueue.update(q => [...q, { type: 'purchaseScanner' }])
   }
 
+  const CHARGE_COST = getPrice('charge-purchase')
+  function purchaseCharge(): void {
+    commandQueue.update(q => [...q, { type: 'purchaseCharge' }])
+  }
+
   $: hasMinerStorage = $baseState.stationMinerCount < $baseState.stationMinerSlotCount
   $: canBuyMiner = $baseState.credits >= AUTOMINER_PURCHASE_COST && hasMinerStorage
 
@@ -262,6 +267,15 @@
         class="commission-btn"
         disabled={$baseState.credits < SCANNER_COST}
         on:click={purchaseScanner}
+      >Buy</button>
+    </div>
+    <div class="row shipyard-row" class:disabled={$baseState.credits < CHARGE_COST}>
+      <span class="label">Explosive Charge ({$baseState.chargeCount})</span>
+      <span class="price">{CHARGE_COST}cr</span>
+      <button
+        class="commission-btn"
+        disabled={$baseState.credits < CHARGE_COST}
+        on:click={purchaseCharge}
       >Buy</button>
     </div>
 

@@ -13,6 +13,7 @@ export interface BaseState {
   hangarPressurized: boolean
   autoDesignate: boolean
   scannerCount: number
+  chargeCount: number
 }
 
 export const baseState = writable<BaseState>({
@@ -27,6 +28,7 @@ export const baseState = writable<BaseState>({
   hangarPressurized: false,
   autoDesignate: false,
   scannerCount: 0,
+  chargeCount: 0,
 })
 
 export const basePanelOpen = writable<boolean>(true) // pinned open by default; closed only via the panel's X

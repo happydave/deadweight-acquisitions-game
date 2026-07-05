@@ -422,6 +422,19 @@ export function migrate(raw: SaveState): SaveState | null {
       } as unknown as SaveState
       // falls through
     case 31:
+      // v31 → v32: explosive charge item (WI 839). Add base chargeCount, defaulting to the
+      // pre-charge state (0). Charge attachment payloads are serialized verbatim, so no ship
+      // transform is needed.
+      raw = {
+        ...raw,
+        schemaVersion: 32,
+        base: {
+          ...((raw.base as unknown as Record<string, unknown> | undefined) ?? {}),
+          chargeCount: (raw.base as unknown as { chargeCount?: number } | undefined)?.chargeCount ?? 0,
+        },
+      } as unknown as SaveState
+      // falls through
+    case 32:
       return raw
     default:
       console.warn(`GameSaveService: unrecognized schema version ${raw.schemaVersion}, discarding save`)

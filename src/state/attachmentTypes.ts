@@ -23,6 +23,13 @@ export interface ScannerPayload {
   readonly kind: 'scanner'
 }
 
+// A single-use explosive charge occupying a small slot (WI 839). Fungible — no id. Bought into
+// base storage (`base.chargeCount`) then loaded onto a hauler for a fracture delivery (WI 840);
+// one is consumed per detonation (WI 841), returned to storage on an aborted delivery (R1).
+export interface ChargePayload {
+  readonly kind: 'charge'
+}
+
 // A slot committed to a payload the hauler does not yet physically hold (a miner
 // it is travelling to recover, or a net mid-collection). Non-null so free-slot
 // checks (`payload === null`) treat it as occupied; its `kind` never matches a
@@ -34,7 +41,7 @@ export interface ReservedPayload {
   readonly targetId: string
 }
 
-export type AttachmentPayload = NetStorePayload | AutoMinerPayload | CargoNetPayload | ReservedPayload | ScannerPayload
+export type AttachmentPayload = NetStorePayload | AutoMinerPayload | CargoNetPayload | ReservedPayload | ScannerPayload | ChargePayload
 
 export interface AttachmentPoint {
   readonly id: string

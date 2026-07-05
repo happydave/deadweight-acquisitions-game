@@ -23,6 +23,7 @@ export type GameCommand =
   | { type: 'designateScan'; asteroidId: string }
   | { type: 'undesignateScan'; asteroidId: string }
   | { type: 'purchaseScanner' }
+  | { type: 'purchaseCharge' }
   | { type: 'collectNet'; netId: string }
   | { type: 'repairMiner'; minerId: string }
   | { type: 'toggleAutoDesignate' }
