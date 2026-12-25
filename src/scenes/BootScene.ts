@@ -6,7 +6,7 @@ export class BootScene extends Phaser.Scene {
   }
 
   preload(): void {
-    // Generated ship atlas (asset-harness, Z-Image clean stack). Frames: 'hauler', 'miner'.
+    // Generated ship atlas (asset-harness, Z-Image). Frames: 'hauler', 'miner'.
     this.load.atlas('dwa_ships', 'assets/dwa_ships.png', 'assets/dwa_ships.json')
     // Generated station module atlas (asset-harness). Frames: 'hub', 'tank', 'habitat', 'solar', 'dock'.
     this.load.atlas('dwa_station', 'assets/dwa_station.png', 'assets/dwa_station.json')
@@ -14,7 +14,7 @@ export class BootScene extends Phaser.Scene {
     this.load.atlas('dwa_asteroids', 'assets/dwa_asteroids.png', 'assets/dwa_asteroids.json')
     // Generated planet sprite (asset-harness). Single frame 'planet'.
     this.load.atlas('dwa_planet', 'assets/dwa_planet.png', 'assets/dwa_planet.json')
-    // Generated spider-miner body/head sprite (asset-harness WI 813, Z-Image clean stack).
+    // Generated spider-miner body/head sprite (asset-harness WI 813, Z-Image).
     // Radially-symmetric crusher hub; single frame 'autominer'. The articulated legs stay
     // procedural (WI 805-807) and pose over this body. Integration = WI 808.
     this.load.atlas('dwa_miner', 'assets/dwa_miner.png', 'assets/dwa_miner.json')

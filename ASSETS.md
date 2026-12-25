@@ -3,13 +3,13 @@
 This project's **source code** is released into the public domain (see
 [`UNLICENSE`](UNLICENSE)).
 
-The bundled **sprite art** is generated and carries a different, permissive
-license — documented here.
+The bundled **sprite art** is generated and is not covered by that release. Its
+licensing is documented here, and one step of it is unresolved.
 
 ## Generated sprite atlases
 
 The in-game sprites in [`public/assets/`](public/assets/) are **AI-generated**,
-not hand-drawn, via the "asset-harness" clean-license pipeline:
+not hand-drawn, via the "asset-harness" pipeline:
 
 | Atlas | Contents |
 |-------|----------|
@@ -17,6 +17,8 @@ not hand-drawn, via the "asset-harness" clean-license pipeline:
 | `dwa_station` | station modules (hub, tank, habitat, solar, dock) |
 | `dwa_asteroids` | per-resource asteroids (iron, ice, silicates, rare-metals) + an `unknown` variant |
 | `dwa_planet` | eight planet variants (`planet-0`..`planet-7`); one chosen per game from the world seed (WI 619) |
+| `dwa_miner` | spider-miner body |
+| `dwa_miner_leg` | spider-miner leg |
 
 ### Generation chain and licenses
 
@@ -24,22 +26,29 @@ not hand-drawn, via the "asset-harness" clean-license pipeline:
 |-----------|------|---------|
 | [Z-Image Turbo](https://huggingface.co/Tongyi-MAI) (Alibaba Tongyi) | image generation engine | Apache 2.0 |
 | Z-Image Fun ControlNet Union 2.1 | structure / angle control | Apache 2.0 |
-| [BiRefNet](https://github.com/ZhengPeng7/BiRefNet) (HR-matting) | background removal | MIT |
+| [BiRefNet](https://github.com/ZhengPeng7/BiRefNet) (HR-matting) | background removal | MIT tag on the weights; training data under other terms (below) |
 
 No LoRAs or finetunes are used. (ComfyUI orchestrates the pipeline; as the GPL
 *tool* that runs the models it does not impose its license on the generated
 output.)
 
-**Effective license of the generated assets: Apache License 2.0** — the most
-restrictive link in the chain. The full text is bundled at
-[`licenses/Apache-2.0.txt`](licenses/Apache-2.0.txt).
+**Effective license of the generated sprites: conditional.** The images come from
+Apache 2.0 models, and that text is bundled at
+[`licenses/Apache-2.0.txt`](licenses/Apache-2.0.txt). Their backgrounds were
+removed by BiRefNet. Its weights are tagged MIT, but its author says that some of
+its training data is under other terms
+([issue #306](https://github.com/ZhengPeng7/BiRefNet/issues/306)). Whether
+those terms reach an image it cut out is not settled, so all six atlases are
+treated as **not cleared for commercial use or redistribution** until they are cut
+out again without it.
+
+*Corrected 2026-12-25: this file listed BiRefNet as MIT and the sprites as Apache
+2.0, commercially redistributable.*
 
 ### Notes
 
-- The assets are commercially redistributable under Apache 2.0 (with attribution
-  preserved, i.e. this file).
-- Separately, AI-generated images may not be copyrightable in some jurisdictions;
-  this attribution is provided as the clean, conservative posture regardless.
+- AI-generated images may not be copyrightable in some jurisdictions; this
+  attribution is provided regardless.
 
 ## Generated audio (SFX)
 
@@ -62,7 +71,10 @@ gen log.
 ## Summary
 
 - **Code** → Unlicense (public domain), `UNLICENSE`.
-- **Generated sprites** (`public/assets/*.png`/`*.json`) → Apache 2.0, attributed
-  above, license text in `licenses/Apache-2.0.txt`.
+- **Generated sprite atlases** (`public/assets/dwa_*`) → conditional: Apache 2.0
+  images, not cleared because of the background removal, as above.
+- **Generated flame sprite** (`public/assets/fx_flame.png`) → Apache 2.0 (Z-Image,
+  drawn on black, no background removal), license text in
+  `licenses/Apache-2.0.txt`.
 - **Generated audio** (`public/assets/*.ogg`) → Stability AI Community License
   (revenue-gated free commercial use), attributed above.

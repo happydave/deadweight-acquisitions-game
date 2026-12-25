@@ -41,8 +41,8 @@ Required:  save schema migrations use a fallthrough switch in GameSaveService.mi
     `solar`, `dock`), `dwa_asteroids` (frames `iron`, `ice`, `silicates`,
     `rare-metals`, `unknown`), `dwa_planet` (frames `planet-0`..`planet-7`),
     `dwa_miner` (frame `autominer` — the spider-miner body/head, WI 808/813), and
-    `dwa_miner_leg` (frame `leg_segment` — the whole-leg sprite, WI 817/818). All
-    Apache/MIT (Z-Image clean stack).
+    `dwa_miner_leg` (frame `leg_segment` — the whole-leg sprite, WI 817/818). Their
+    license is conditional (`ASSETS.md`).
   - Outputs: transitions to MainMenuScene
 
 - **MainMenuScene** `/src/scenes/MainMenuScene.ts`
