@@ -4,7 +4,7 @@
       "frame": {
         "x": 0,
         "y": 0,
-        "w": 97,
+        "w": 98,
         "h": 256
       },
       "rotated": false,
@@ -12,17 +12,17 @@
       "spriteSourceSize": {
         "x": 0,
         "y": 0,
-        "w": 97,
+        "w": 98,
         "h": 256
       },
       "sourceSize": {
-        "w": 97,
+        "w": 98,
         "h": 256
       }
     },
     "miner": {
       "frame": {
-        "x": 99,
+        "x": 100,
         "y": 0,
         "w": 140,
         "h": 256
@@ -46,7 +46,7 @@
     "image": "dwa_ships.png",
     "format": "RGBA8888",
     "size": {
-      "w": 239,
+      "w": 240,
       "h": 256
     },
     "scale": 1

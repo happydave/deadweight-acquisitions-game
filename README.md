@@ -28,7 +28,6 @@ make clean     # remove node_modules/ and dist/
 ## License
 
 - **Code** is released into the public domain — see [`UNLICENSE`](UNLICENSE).
-- **Bundled sprite atlases** (`public/assets/dwa_*`) are AI-generated, and their
-  license is **conditional**: the images come from Apache 2.0 models, but the step that
-  removed their backgrounds is not cleared. See [`ASSETS.md`](ASSETS.md), which also
-  covers the other generated assets.
+- **Bundled sprite atlases** (`public/assets/dwa_*`) are AI-generated, under the
+  Apache 2.0 license from version 0.3.101. See [`ASSETS.md`](ASSETS.md) for earlier
+  versions and for the other generated assets.
